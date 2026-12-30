@@ -85,6 +85,13 @@ void remove_ctx(cmd_ctx_t*);
 void remove_pipe(cmd_ctx_t*); // all contexts after the specified one
 void set_ctx_var(cmd_ctx_t*, const char* key, const char* val);
 char* get_ctx_var(cmd_ctx_t*, const char* key);
+// the same as f_xxx, but not full path is counted from CD of the current context (for applications)
+FRESULT cd_open(FIL* fp, const TCHAR* path, BYTE mode);
+FRESULT cd_stat(const TCHAR* path, FILINFO* fno);
+FRESULT cd_opendir(DIR* dp, const TCHAR* path);
+FRESULT cd_mkdir(const TCHAR* path);
+FRESULT cd_unlink(const TCHAR* path);
+FRESULT cd_rename(const TCHAR* path_old, const TCHAR* path_new);
 void cleanup_ctx(cmd_ctx_t* src);
 
 char* next_token(char* t);

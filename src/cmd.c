@@ -185,17 +185,100 @@ char* concat2(const char* s1, size_t s, const char* s2) {
     return res;
 }
 
+// full name without "." and "..", it is counted from the directory (first s characters of the dir), if it is not started by a separator
+static char* full_path(const char* dir, size_t s, const char* path) {
+    if (!path) return 0;
+    if (path[0] == '0' && path[1] == ':') { // drive
+        path += 2;
+        s = 0;
+    }
+    if (*path == '/' || *path == '\\') s = 0;
+    char* res = (char*)pvPortMalloc(s + strlen(path) + 3);
+    if (!res) return 0;
+    res[0] = '/';
+    memcpy(res + 1, dir, s);
+    res[s + 1] = '/';
+    strcpy(res + s + 2, path);
+    char* d = res; // end of the result, it is always before the next name
+    const char* p = res;
+    while (*p) {
+        const char* n = ++p;
+        while (*p && *p != '/' && *p != '\\') ++p;
+        const size_t len = p - n;
+        if (!len || (len == 1 && n[0] == '.')) continue;
+        if (len == 2 && n[0] == '.' && n[1] == '.') {
+            while (d > res && *--d != '/');
+            continue;
+        }
+        *d++ = '/';
+        memmove(d, n, len);
+        d += len;
+    }
+    if (d == res) *d++ = '/';
+    *d = 0;
+    return res;
+}
+
+static char* cd_path(const char* cd, const char* path) {
+    if (!cd) cd = "";
+    return full_path(cd, strlen(cd), path);
+}
+
+// FatFs has no current directory (and it is the only one for all of tasks there), so CD of the current context is applied here
+FRESULT cd_open(FIL* fp, const TCHAR* path, BYTE mode) {
+    char* p = cd_path(get_curr_dir(), path);
+    FRESULT res = f_open(fp, p, mode);
+    vPortFree(p);
+    return res;
+}
+FRESULT cd_stat(const TCHAR* path, FILINFO* fno) {
+    char* p = cd_path(get_curr_dir(), path);
+    FRESULT res = f_stat(p, fno);
+    vPortFree(p);
+    return res;
+}
+FRESULT cd_opendir(DIR* dp, const TCHAR* path) {
+    char* p = cd_path(get_curr_dir(), path);
+    FRESULT res = f_opendir(dp, p);
+    vPortFree(p);
+    return res;
+}
+FRESULT cd_mkdir(const TCHAR* path) {
+    char* p = cd_path(get_curr_dir(), path);
+    FRESULT res = f_mkdir(p);
+    vPortFree(p);
+    return res;
+}
+FRESULT cd_unlink(const TCHAR* path) {
+    const char* cd = get_curr_dir();
+    char* p = cd_path(cd, path);
+    FRESULT res = p && cd && strcmp(p, cd) == 0 ? FR_DENIED : f_unlink(p); // the current directory is in use
+    vPortFree(p);
+    return res;
+}
+FRESULT cd_rename(const TCHAR* path_old, const TCHAR* path_new) {
+    char* p1 = cd_path(get_curr_dir(), path_old);
+    char* p2 = cd_path(get_curr_dir(), path_new);
+    FRESULT res = f_rename(p1, p2);
+    vPortFree(p2);
+    vPortFree(p1);
+    return res;
+}
+
 void set_ctx_var(cmd_ctx_t* ctx, const char* key, const char* val) {
-    //if (strcmp(key, "CD") == 0) {
-    //    f_chdir(val);
-    //}
+    char* v;
+    if (strcmp(key, "CD") == 0 || strcmp(key, "BASE") == 0 || strcmp(key, TEMP) == 0) {
+        v = cd_path(get_ctx_var(ctx, "CD"), val);
+    } else {
+        v = copy_str(val);
+    }
   //  taskENTER_CRITICAL();
     for (size_t i = 0; i < ctx->vars_num; ++i) {
         if (0 == strcmp(key, ctx->vars[i].key)) {
             if( ctx->vars[i].value ) {
                 vPortFree(ctx->vars[i].value);
             }
-            ctx->vars[i].value = copy_str(val);
+            ctx->vars[i].value = v;
             // goutf("%d/%d %s=%s\n", i+1, ctx->vars_num, key, ctx->vars[i].value);
    //         taskEXIT_CRITICAL();
             return;
@@ -212,7 +295,7 @@ void set_ctx_var(cmd_ctx_t* ctx, const char* key, const char* val) {
         vPortFree(old);
     }
     ctx->vars[ctx->vars_num].key = key; // const to be not reallocated
-    ctx->vars[ctx->vars_num].value = copy_str(val);
+    ctx->vars[ctx->vars_num].value = v;
     ctx->vars_num++;
     // goutf("%d/%d %s=%s\n", ctx->vars_num, ctx->vars_num, key, ctx->vars[ctx->vars_num - 1].value);
    // taskEXIT_CRITICAL();
@@ -231,15 +314,12 @@ char* get_ctx_var(cmd_ctx_t* ctx, const char* key) {
     return res;
 }
 
-static char* create_and_test(char* dir, char* cmd, FILINFO* pfileinfo) {
-    char* res = 0;
-    if (dir) {
-        res = concat(dir, cmd);
-        if (f_stat(res, pfileinfo) == FR_OK && !(pfileinfo->fattrib & AM_DIR)) goto r1;
+static char* create_and_test(const char* dir, size_t s, const char* cmd, FILINFO* pfileinfo) {
+    char* res = full_path(dir, s, cmd);
+    if (res && (f_stat(res, pfileinfo) != FR_OK || (pfileinfo->fattrib & AM_DIR))) {
         vPortFree(res);
         res = 0;
     }
-r1:
     return res;
 }
 
@@ -248,38 +328,22 @@ bool exists(cmd_ctx_t* ctx) {
         return false;
     }
     char* res = 0;
-    char * cmd = ctx->argv[0];
+    const char* cmd = ctx->argv[0];
     // goutf("[%p] cmd: %s\n", ctx, cmd);
     FILINFO* pfileinfo = (FILINFO*)pvPortMalloc(sizeof(FILINFO));
-    bool r = f_stat(cmd, pfileinfo) == FR_OK && !(pfileinfo->fattrib & AM_DIR);
-    if (r) {
-        res = copy_str(cmd);
-        //goutf("res %s\n", res);
-        goto r1;
-    }
-    res = create_and_test( get_ctx_var(ctx, "BASE"), cmd, pfileinfo);
-    if (res) {
-        //goutf("B: %s\n", res);
-        goto r1;
-    }
-    res = create_and_test( get_ctx_var(ctx, "CD"), cmd, pfileinfo);
-    if (res) {
-        //goutf("C: %s\n", res);
-        goto r1;
+    const bool path_in_cmd = strchr(cmd, '/') || strchr(cmd, '\\');
+    for (int i = 0; !res && i < 2; ++i) { // BASE, CD (or CD, BASE for a command with a path)
+        const char* dir = get_ctx_var(ctx, i == path_in_cmd ? "BASE" : "CD");
+        if (dir) res = create_and_test(dir, strlen(dir), cmd, pfileinfo);
     }
     const char* path = get_ctx_var(ctx, "PATH");
-    while (path && *path) {
+    while (!res && path && *path) {
         const char* e = path;
         while (*e && *e != ';' && *e != ':' && *e != ',') ++e;
-        res = concat2(path, e - path, cmd);
-        //goutf("path %s\n", res);
-        r = f_stat(res, pfileinfo) == FR_OK && !(pfileinfo->fattrib & AM_DIR);
-        if (r) goto r1;
-        vPortFree(res);
-        res = 0;
+        res = create_and_test(path, e - path, cmd, pfileinfo);
         path = *e ? e + 1 : e;
     }
-r1:
+    if (!res) res = create_and_test("", 0, cmd, pfileinfo); // the root
     vPortFree(pfileinfo);
     if (res) {
         // goutf("Found: %s\n", res);
@@ -303,85 +367,66 @@ inline static void type_char(string_t* s_cmd, char c) {
     string_push_back_c(s_cmd, c);
 }
 
-inline static char* next_on(char* l, char *bi, bool in_quotas) {
-    char *b = bi;
-    while(*l && *b && *l == *b) {
-        if (*b == ' ' && !in_quotas) break;
-        l++;
-        b++;
+// rest of the name, if it starts with l; 0 - it does not
+static const char* next_on(const char* l, const char* name, bool in_quotas) {
+    if (!in_quotas && strchr(name, ' ')) return 0;
+    for (; *l; ++l, ++name) {
+        if (*l != *name && ((*l ^ *name) != 0x20 || (*l | 0x20) < 'a' || (*l | 0x20) > 'z')) return 0;
     }
-    if (*l == 0 && !in_quotas) {
-        char* bb = b;
-        while(*bb) {
-            if (*bb == ' ') {
-                return bi;
-            }
-            bb++;
-        }
-    }
-    return *l == 0 ? b : bi;
+    return name;
 }
 
 void cmd_tab(cmd_ctx_t* ctx, string_t* s_cmd) {
-    char * p = s_cmd->p;
-    char * p2 = p;
+    const char* w = s_cmd->p; // the last word
+    const char* n = w; // the last name in the path
     bool in_quotas = false;
-    while (*p) {
-        char c = *p++;
-        if (c == '"') {
-            p2 = p;
-            in_quotas = true;
-            break;
+    bool command = true; // the word is a name of an application
+    for (const char* p = w; *p; ++p) {
+        if (*p == '/') {
+            n = p + 1;
+            continue;
         }
-        if (c == ' ') {
-            p2 = p;
+        if (*p == '"') {
+            in_quotas = !in_quotas;
+            if (!in_quotas) command = false;
         }
-    }
-    p = p2;
-    char * p3 = p2;
-    while (*p3) {
-        if (*p3++ == '/') {
-            p2 = p3;
-        }
-    }
-    string_t* s_b = NULL;
-    if (p != p2) {
-        s_b = new_string_cc(p);
-        string_resize(s_b, p2 - p);
-    } else {
-        s_b = new_string_v();
+        else if (in_quotas) continue;
+        else if (*p == ' ') command = command && p == w;
+        else if (*p == '|' || *p == '&') command = true;
+        else if (*p == '>') command = false;
+        else continue;
+        w = n = p + 1;
     }
     DIR* pdir = (DIR*)pvPortMalloc(sizeof(DIR));
     FILINFO* pfileInfo = (FILINFO*)pvPortMalloc(sizeof(FILINFO));
-    //goutf("\nDIR: %s\n", p != p2 ? b : curr_dir);
-    if (FR_OK != f_opendir(pdir, p != p2 ? s_b->p : get_ctx_var(ctx, "CD"))) {
-        delete_string(s_b);
-        vPortFree(pfileInfo);
-        vPortFree(pdir);
-        return;
+    string_t* s_b = new_string_cl(w, n - w); // folder
+    string_t* res = new_string_v();
+    int cnt = 0;
+    for (int i = 0; !cnt && i < (n == w && command ? 2 : 1); ++i) {
+        if (cd_opendir(pdir, n != w ? s_b->p : get_ctx_var(ctx, command && !i ? "BASE" : "CD")) != FR_OK) continue;
+        while (f_readdir(pdir, pfileInfo) == FR_OK && pfileInfo->fname[0]) {
+            const char* rest = *n ? next_on(n, pfileInfo->fname, in_quotas) : 0;
+            if (!rest) continue;
+            if (!cnt++) {
+                string_replace_cs(res, rest);
+                if (pfileInfo->fattrib & AM_DIR) string_push_back_c(res, '/');
+                else if (in_quotas) string_push_back_c(res, '"');
+            } else { // common part only
+                size_t k = 0;
+                while (res->p[k] && res->p[k] == rest[k]) ++k;
+                string_resize(res, k);
+            }
+        }
+        f_closedir(pdir);
     }
-    int total_files = 0;
-    while (f_readdir(pdir, pfileInfo) == FR_OK && pfileInfo->fname[0] != '\0') {
-        p3 = next_on(p2, pfileInfo->fname, in_quotas);
-        if (p3 != pfileInfo->fname) {
-            string_replace_cs(s_b, p3);
-            total_files++;
-            break; // TODO: variants
-        }
+    for (const char* p = res->p; *p; ++p) {
+        type_char(s_cmd, *p);
     }
-    if (total_files == 1) {
-        p3 = s_b->p;
-        while (*p3) {
-            type_char(s_cmd, *p3++);
-        }
-        if (in_quotas) {
-            type_char(s_cmd, '"');
-        }
-    } else {
+    if (cnt != 1) {
         blimp(10, 5);
     }
+    delete_string(res);
     delete_string(s_b);
-    f_closedir(pdir);
     vPortFree(pfileInfo);
     vPortFree(pdir);
 }
@@ -527,7 +572,7 @@ inline static bool prepare_ctx(string_t* pcmd, cmd_ctx_t* ctx) {
     string_t* std_out_file = get_std_out0(&append, pcmd);
     if (std_out_file) {
         ctx->std_out = (FIL*)pvPortCalloc(1, sizeof(FIL));
-        if (FR_OK != f_open(ctx->std_out, std_out_file->p, FA_WRITE | (append ? FA_OPEN_APPEND : FA_CREATE_ALWAYS))) {
+        if (FR_OK != cd_open(ctx->std_out, std_out_file->p, FA_WRITE | (append ? FA_OPEN_APPEND : FA_CREATE_ALWAYS))) {
             goutf("Unable to open file: '%s'\n", std_out_file->p);
             delete_string(std_out_file);
             return false;

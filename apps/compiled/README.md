@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.3.8<br/>
+Murmulator OS v.0.3.9<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -15,7 +15,7 @@ Extract MOS folder to your SD-Card to /MOS folder.
 cls - clear screen<br/>
 dir / ls [dir] - show directory content. Use Ctrl+C to interrupt.<br/>
 rm / del / era [file] - remove file (or empty directory)<br/>
-cd [dir] - change current directory<br/>
+cd [dir] - change current directory, `cd ..` - to the parent one<br/>
 cp [file1] [file2] - copy file1 as file2<br/>
 mkdir [dir] - create directory<br/>
 cat / type [file] - type file. Use Ctrl+C to interrupt.<br/>
@@ -60,7 +60,8 @@ whetstone [n] - MIPS (whetstone) performance test (see: https://github.com/DnCra
 <br/>
 [cmd] &gt; [file] - output redirection to file<br/>
 [ENTER] - start command / flash and run .uf2 file in "demo" format (NESPAD [A] button in mc)<br/>
-[TAB] - autocomplete<br/>
+[TAB] - autocomplete, the common part of names is added if there are several ones<br/>
+[UP] / [DOWN] - previous / next command from the history<br/>
 [BACKSPACE] - remove last character<br/>
 [CTRL]+[SHIFT] - rus/lat<br/>
 [CTRL]+[ALT]+[DEL] - reset (NESPAD [SELECT]+[B])<br/>
@@ -70,10 +71,12 @@ whetstone [n] - MIPS (whetstone) performance test (see: https://github.com/DnCra
 [ALT]+[Enter] - try to use flasg instead of RAM to launch application (from `mc`)<br/>
 <br/>
 # M-OS system variables
+CD - current directory, file names are counted from it, if they are not started by `/`<br/>
 BASE - base directory with commands implementations<br/>
 SWAP - swap settings<br/>
 COMSPEC - a path to command interpretator<br/>
-PATH - list of directories to lookup for applications<br/>
+PATH - list of directories to lookup for applications (after BASE and CD)<br/>
+Directories in the config.sys are counted from the root of SD-card.<br/>
 GMODE - set initial graphics mode<br/>
 TEMP - specify a folder with temporary files<br/>
 

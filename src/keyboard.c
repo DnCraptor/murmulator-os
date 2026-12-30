@@ -276,7 +276,7 @@ char getch_now(void) {
 }
 
 char __getch(void) {
-    while(!__c) vTaskDelay(50); // TODO: Queue ?
+    while(!__c) vTaskDelay(10); // TODO: Queue ?
     char c = __c & 0xFF;
     __c = 0;
     return c;
@@ -284,7 +284,7 @@ char __getch(void) {
 
 int __getc(FIL* f) {
     if (f == NULL) {
-        while(!__c) vTaskDelay(50); // TODO: Queue ?
+        while(!__c) vTaskDelay(10); // TODO: Queue ?
         int c = __c;
         __c = 0;
         return c;

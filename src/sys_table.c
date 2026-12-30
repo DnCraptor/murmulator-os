@@ -95,20 +95,20 @@ unsigned long __in_systable() __aligned(4096) sys_table_ptrs[] = {
     clrScr, // 44
     gbackspace, // 45
 
-    f_open, // 46
+    cd_open, // 46
     f_close, // 47
     f_write, // 48
     f_read, // 49
-    f_stat, // 50
+    cd_stat, // 50
     f_lseek, // 51
     f_truncate, // 52
     f_sync, // 53
-    f_opendir, // 54
+    cd_opendir, // 54
     f_closedir, // 55
     f_readdir, // 56
-    f_mkdir, // 57
-    f_unlink, // 58
-    f_rename, // 59
+    cd_mkdir, // 57
+    cd_unlink, // 58
+    cd_rename, // 59
     strcpy, // 60
     f_getfree, // 61
     //

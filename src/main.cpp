@@ -123,7 +123,6 @@ inline static void unlink_firmware() {
 
 static cmd_ctx_t* set_default_vars() {
     cmd_ctx_t* ctx = get_cmd_startup_ctx();
-    set_ctx_var(ctx, CD, MOS);
     set_ctx_var(ctx, BASE, MOS);
     set_ctx_var(ctx, TEMP, ctmp);
     set_ctx_var(ctx, COMSPEC, ccmd);
@@ -168,6 +167,7 @@ static void load_config_sys() {
     bool b_swap = false;
     bool b_base = false;
     bool b_temp = false;
+    const char* cd = MOS; // to be set at the end, all of directories in the config.sys are counted from the root
     UINT br;
     char* buff = open_config(&br);
     if (buff) {
@@ -210,7 +210,7 @@ static void load_config_sys() {
                 b_base = true;
             } else if (strcmp(t, CD) == 0) {
                 t = next_token(t);
-                set_ctx_var(ctx, CD, t);
+                cd = t;
                 f_mkdir(t);
             } else {
                 char* k = copy_str(t);
@@ -220,6 +220,7 @@ static void load_config_sys() {
             t = next_token(t);
         }
     }
+    set_ctx_var(ctx, CD, cd);
     if (buff) vPortFree(buff);
     if (!b_temp) f_mkdir(ctmp);
     if (!b_base) f_mkdir(MOS);
