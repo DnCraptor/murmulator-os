@@ -220,7 +220,8 @@ Since v.0.3.7 M-OS is a boot owner for firmwares with embedded [pico-launcher](h
  - The video output is the same as on the last flash from M-OS.<br/>
 
 # TODO
-- [ ] m2p1 and PCp1 builds are not tested on hardware
+- [ ] PCp1 builds, and VGA, RGB and sound of m2p1 builds are not tested on hardware
+- [ ] VGA or HDMI is not detected on start, as M-OS for RP2350 does: a build with the wrong default output shows no picture. Keys on start and `DRIVER=` should have priority over the detection
 - [ ] Software composite TV (`drivers/tv-software`): it is not built, since it does not fit in the flash of the kernel (124 KB). It may be made as a loadable driver
 - [ ] TFT ST7789 and ILI9341: there is no driver for M-OS, only the pins are described in CMakeLists.txt
 - [ ] m2p1: PSRAM is not supported, there are no `PSRAM_PIN_*` for this board in CMakeLists.txt
