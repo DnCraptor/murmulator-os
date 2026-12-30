@@ -17,7 +17,7 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_VERSION "0.5.0")
+set(MOS_VERSION "0.5.1")
 
 # Target board, the names are the same as in pico-launcher:
 #  m1p1 - Murmulator 1.x
@@ -127,24 +127,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/drivers/usb
 )
 
-if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
-target_compile_options(${PROJECT_NAME} PUBLIC
-        -Wno-error=suggest-attribute=format
-        -Wno-error=cast-qual
-        -Wno-error=unused-parameter
-        -Wno-error=conversion
-        -Wno-error=format=
-        -Wno-error=sign-compare
-        -Wno-error=missing-field-initializers
-        -Wno-error=switch
-        -Wno-error=implicit-fallthrough=
-        -Wno-error=stringop-truncation
-        -Wno-error=restrict
-        -w
-)
-endif ()
-
-#set(DEFAULT_VIDEO_DRIVER RGB_DRV)
+# The output on start without a pressed key: -DDEFAULT_VIDEO_DRIVER=VGA_DRV (default), HDMI_DRV or RGB_DRV
 if(MOS_BOARD STREQUAL "PCp1")
     set(DEFAULT_VIDEO_DRIVER HDMI_DRV)
 elseif(NOT DEFAULT_VIDEO_DRIVER)
@@ -321,6 +304,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE vga-nextgen hdmi tv)
 IF (MOS_BOARD STREQUAL "PCp1")
     # VGA and RGB outputs are linked there as a part of M-OS API only
     SET(BUILD_NAME "${BUILD_NAME}-HDMI")
+ELSEIF (DEFAULT_VIDEO_DRIVER STREQUAL "HDMI_DRV")
+    SET(BUILD_NAME "${BUILD_NAME}-HDMI-VGA-RGB")
+ELSEIF (DEFAULT_VIDEO_DRIVER STREQUAL "RGB_DRV")
+    SET(BUILD_NAME "${BUILD_NAME}-RGB-VGA-HDMI")
 ELSE ()
     SET(BUILD_NAME "${BUILD_NAME}-VGA-HDMI-RGB")
 ENDIF ()

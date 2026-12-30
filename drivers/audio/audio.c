@@ -22,12 +22,13 @@
  * IN THE SOFTWARE.
  */
 
-#define PWM_PIN0 (AUDIO_PWM_PIN&0xfe)
-#define PWM_PIN1 (PWM_PIN0+1)
-
 #include "audio.h"
 
 #ifdef AUDIO_PWM_PIN
+#undef PWM_PIN0
+#undef PWM_PIN1
+#define PWM_PIN0 (AUDIO_PWM_PIN&0xfe)
+#define PWM_PIN1 (PWM_PIN0+1)
 #include "hardware/pwm.h"
 #include "hardware/clocks.h"
 #endif
@@ -109,7 +110,7 @@ void i2s_init(i2s_config_t *i2s_config) {
 
     channel_config_set_transfer_data_size(&dma_config, DMA_SIZE_32);
 
-    uint32_t* addr_write_DMA=&(i2s_config->pio->txf[i2s_config->sm]);
+    volatile uint32_t* addr_write_DMA=&(i2s_config->pio->txf[i2s_config->sm]);
 #ifdef AUDIO_PWM_PIN
     gpio_set_function(PWM_PIN0, GPIO_FUNC_PWM);
     gpio_set_function(PWM_PIN1, GPIO_FUNC_PWM);
@@ -123,7 +124,7 @@ void i2s_init(i2s_config_t *i2s_config) {
 
     //Для синхронизации используем другой произвольный канал ШИМ
     channel_config_set_dreq(&dma_config, pwm_get_dreq(slice_num));     
-    addr_write_DMA = (uint32_t*)&pwm_hw->slice[slice_num].cc;
+    addr_write_DMA = (volatile uint32_t*)&pwm_hw->slice[slice_num].cc;
 #else
     channel_config_set_dreq(&dma_config, pio_get_dreq(i2s_config->pio, i2s_config->sm, true));
 #endif
@@ -165,7 +166,7 @@ void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
         i2s_config->dma_buf[i] = (65536 / 2 + (samples[i])) >> (3 + i2s_config->volume);
     }
 #else
-    if (i2s_config->dma_buf == samples) {
+    if ((const void*)i2s_config->dma_buf == (const void*)samples) {
         // TODO: volumes?
     } else if(i2s_config->volume == 0) {
         memcpy(i2s_config->dma_buf, samples, i2s_config->dma_trans_count * sizeof(int32_t));

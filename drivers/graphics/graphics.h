@@ -176,7 +176,7 @@ typedef struct lines {
 
 void draw_label(color_schema_t* pcs, int left, int top, int width, char* txt, bool selected, bool highlighted);
 void draw_box(color_schema_t* pcs, int left, int top, int width, int height, const char* title, const lines_t* plines);
-void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, char* title, char* bottom);
+void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, const char* title, const char* bottom);
 void draw_button(color_schema_t* pcs, int left, int top, int width, const char* txt, bool selected);
 
 #ifdef __cplusplus

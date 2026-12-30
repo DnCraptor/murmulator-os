@@ -227,7 +227,7 @@ void psram_spi_uninit(psram_spi_inst_t spi, bool fudge) {
     pio_remove_program(spi.pio, fudge ? &spi_psram_fudge_program : &spi_psram_program, spi.offset);
 }
 
-const static uint8_t read_id_command[] = {
+static const uint8_t read_id_command[] = {
     32,         // 32 bits write
     64,         // 64 bits read
     0x9fu,      // command

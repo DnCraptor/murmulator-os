@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.5.0<br/>
+Murmulator OS v.0.5.1<br/>
 <br/>
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -21,6 +21,21 @@ Let use translate from russian on https://murmulator.ru/types site, for case you
 RP2040 core 0: starts FreeRTOS (based on https://github.com/FreeRTOS/FreeRTOS-Community-Supported-Demos/tree/3d475bddf7ac8af425da67cdaa2485e90a57a881/CORTEX_M0%2B_RP2040) <br/>
 RP2040 core 1: starts VGA/HDMI/TV(RGB) driver (based on Murmulator comunity version last used before in https://github.com/xrip/pico-launcher)
 <br/>
+# Builds
+Changes: [CHANGELOG.md](CHANGELOG.md)<br/>
+<br/>
+Copy the .uf2 file for your board to the Raspberry Pi Pico started in the BOOTSEL mode, and extract MOS folder from `mos.zip` of the same release to the root of the SD-card.<br/>
+
+| Prefix of the file | Board | Default output | Sound |
+|---|---|---|---|
+| `murmulator-os-X.Y.Z` | Murmulator 1.x (m1p1) | VGA or HDMI | I2S or PWM |
+| `murmulator-os-m2p1-X.Y.Z` | Murmulator 2.0 with RP2040 | VGA or HDMI | I2S or PWM |
+| `murmulator-os-PCp1-X.Y.Z` | Olimex RP2040-PICO-PC | HDMI | PWM |
+
+`-i2s` after the version - I2S DAC (TDA1387), without it - PWM.<br/>
+The first output in the end of the name is the default one: `VGA-HDMI-RGB` or `HDMI-VGA-RGB`. All of them are in the same file, another one is selected by a key on start (see "Boot-loader mode").<br/>
+M-OS v.0.5.1 or later is updated from `mc` too: [ENTER] on the `murmulator-os-*.uf2` file. To update an older version, use the BOOTSEL mode.<br/>
+<br/>
 # Boards
 Target board is selected by `-DMOS_BOARD=...` option of cmake, the names are the same as in https://github.com/DnCraptor/pico-launcher <br/>
  - m1p1 (default) - Murmulator 1.x<br/>
@@ -28,6 +43,7 @@ Target board is selected by `-DMOS_BOARD=...` option of cmake, the names are the
  - PCp1 - Olimex RP2040-PICO-PC, HDMI and PWM sound only. External PS/2 keyboard (CLK - GP0, DATA - GP1) or NES gamepad (CLK - GP5, DATA - GP20, LATCH - GP9) is required, since USB keyboards are not supported. It is not tested on hardware yet<br/>
 <br/>
 Sound: `-DI2S=ON` (default) - I2S DAC, `-DI2S=OFF` - PWM.<br/>
+Default output: `-DDEFAULT_VIDEO_DRIVER=VGA_DRV` (default), `HDMI_DRV` or `RGB_DRV`.<br/>
 <br/>
 # Applications
 Applications in /MOS folder have MEZ format since 0.4.0: it is a compact image, that is made from a relocatable .elf file. Previous versions of M-OS are not able to run them, so update the firmware first. Applications in .elf format are still supported (`-DMOS_ELF=OFF` option of cmake excludes it to save 3 KB of flash).<br/>
@@ -94,8 +110,8 @@ M-OS application should not use malloc/calloc/free functions from standard libra
 <br/>
 Example of application level wrapper definition (will be provided whole set of wrappers in the m-os-api.h header file):<br/>
 
-#define M_OS_API_SYA_TABLE_BASE (void*)0x10001000ul<br/>
-static const unsigned long * const _sys_table_ptrs = M_OS_API_SYA_TABLE_BASE;<br/>
+#define M_OS_API_SYS_TABLE_BASE ((void*)0x10FFF000ul)<br/>
+static const unsigned long * const _sys_table_ptrs = M_OS_API_SYS_TABLE_BASE;<br/>
 typedef void (*draw_text_ptr_t)(const char *string, uint32_t x, uint32_t y, uint8_t color, uint8_t bgcolor);<br/>
 #define _draw_text_ptr_idx 25<br/>
 #define draw_text ((draw_text_ptr_t)_sys_table_ptrs[_draw_text_ptr_idx])<br/>
@@ -128,6 +144,7 @@ mode [#] - set video-mode, for now it is supported:<br/>
 less - show not more than one page of other command in pipe, like `ls | less`. Use Ctrl+C for exit.<br/>
 hex [file]/[@addr] - show file or RAM as hexidecimal dump. Use Ctrl+C to interrupt.<br/>
 tail [-n #] [file] - show specified (or 10) last lines from the file. Use Ctrl+C to interrupt.<br/>
+os_update [file] - update M-OS from the murmulator-os-*.uf2 file, the firmware installed by M-OS stays in place<br/>
 usb [on/off] - start a process to mount murmulator CD-card as USB-drive (NESPAD [B] button in mc)<br/>
 mc - Murmulator Commander, use [CTRL]+[O] to show console, and [CTRL]+[Enter] for fast type current file path<br/>
 <li>
@@ -187,7 +204,7 @@ Press [F10] (DPAD [START]+[SELECT]) and hold on the Murmulator reset or power-on
 Press [F11] or [SPACE] (DPAD [SELECT]) and hold on the Murmulator reset or power-on, in this case uf2 application startup will be skip and you will return to the M-OS. And in case DPAD [B] button is also hold, it automounts SD-Cart as USB-drive.<br/>
 Press [F12] or [ENTER] (DPAD [START]) and hold on the Murmulator reset or power-on, in case you want to start USB-drive mode prior starting M-OS.<br/>
 Press [TAB] (DPAD [A]) and hold on the Murmulator reset or power-on, in case you want to replace default output by seconday driver.<br/>
-Press DPAD [B] and hold on the Murmulator reset or power-on, in case you want to switch default output to third output.<br/>
+Press DPAD [B] and hold on the Murmulator reset or power-on, in case you want to switch default output to third output (RGB for VGA or HDMI by default). `DRIVER=/MOS/rgb.drv` in the config.sys does it without a gamepad.<br/>
 Press [HOME] and hold on the Murmulator reset or power-on, in case you want  start USB-drive mode prior starting M-OS.<br/>
 Press [ESC] and hold on the Murmulator reset or power-on, to boot (skip waiting for other key-cases).<br/>
 
@@ -200,3 +217,11 @@ Since v.0.3.7 M-OS is a boot owner for firmwares with embedded [pico-launcher](h
  - If writing is interrupted, M-OS is started instead of the incomplete firmware. The only exception is a power loss at the moment when the very first sector is written: M-OS should be installed again (BOOTSEL) in this case.<br/>
  - "Demo" .uf2 files (M-OS applications) may be started from M-OS only.<br/>
  - The video output is the same as on the last flash from M-OS.<br/>
+
+# TODO
+- [ ] m2p1 and PCp1 builds are not tested on hardware
+- [ ] Software composite TV (`drivers/tv-software`): it is not built, since it does not fit in the flash of the kernel (124 KB). It may be made as a loadable driver
+- [ ] TFT ST7789 and ILI9341: there is no driver for M-OS, only the pins are described in CMakeLists.txt
+- [ ] m2p1: PSRAM is not supported, there are no `PSRAM_PIN_*` for this board in CMakeLists.txt
+- [ ] PCp1: USB keyboards are not supported
+- [ ] Applications (`apps/*/CMakeLists.txt`) are still built with `-w`, headers from `api` have warnings

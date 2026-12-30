@@ -311,7 +311,7 @@ void graphics_set_con_color(uint8_t color, uint8_t bgcolor) {
 
 void gouta(char* buf) {
     if(graphics_driver && graphics_driver->print) {
-        graphics_driver->print(buf);
+        graphics_driver->print((uint8_t*)buf);
     }
 }
 
@@ -347,7 +347,7 @@ static bool common_set_font(uint8_t width, uint8_t height) {
     if (width == 6 && height == 8) {
         font_width = width;
         font_height = height;
-        font_table = font_6x8;
+        font_table = (uint8_t*)font_6x8;
         return true;
     }
     return false;
@@ -376,13 +376,13 @@ static void common_set_con_color(uint8_t color, uint8_t bgcolor) {
     con_bgcolor = bgcolor;
 }
 
-static char* common_rollup(char* b, char* t_buf, uint32_t width, uint32_t height) {
+static uint8_t* common_rollup(uint8_t* b, uint8_t* t_buf, uint32_t width, uint32_t height) {
     if (cur_y >= height - 1) {
         memmove(b, b + width * 2, width * (height - 2) * 2);
         t_buf = b + width * (height - 2) * 2;
         for(int i = 0; i < width; ++i) {
             *t_buf++ = ' ';
-            *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
+            *t_buf++ = (con_bgcolor << 4) | (con_color & 0xF);
         }
         cur_y = height - 2;
     }
@@ -484,19 +484,18 @@ static void common_print_char(uint8_t* graphics_buffer, uint32_t width, uint32_t
             glyph_pixels = cb > cf ? ~glyph_pixels : glyph_pixels;
             *p = 0;
             *p   |= ((glyph_pixels    )  & 1) ? 0b00000011 : 0b00000001;
-            *p   |= ((glyph_pixels << 1) & 1) ? 0b00001100 : 0b00000100;
-            *p   |= ((glyph_pixels << 2) & 1) ? 0b00110000 : 0b00010000;
-            *p++ |= ((glyph_pixels << 3) & 1) ? 0b11000000 : 0b01000000; if (p >= pE) return;
+            *p   |= ((glyph_pixels >> 1) & 1) ? 0b00001100 : 0b00000100;
+            *p   |= ((glyph_pixels >> 2) & 1) ? 0b00110000 : 0b00010000;
+            *p++ |= ((glyph_pixels >> 3) & 1) ? 0b11000000 : 0b01000000; if (p >= pE) return;
             *p = 0;
-            *p   |= ((glyph_pixels << 4) & 1) ? 0b00000011 : 0b00000001;
-            *p   |= ((glyph_pixels << 5) & 1) ? 0b00001100 : 0b00000100;
-            *p   |= ((glyph_pixels << 6) & 1) ? 0b00110000 : 0b00010000;
-            *p   |= ((glyph_pixels << 7)    ) ? 0b11000000 : 0b01000000;
+            *p   |= ((glyph_pixels >> 4) & 1) ? 0b00000011 : 0b00000001;
+            *p   |= ((glyph_pixels >> 5) & 1) ? 0b00001100 : 0b00000100;
+            *p   |= ((glyph_pixels >> 6) & 1) ? 0b00110000 : 0b00010000;
+            *p   |= ((glyph_pixels >> 7)    ) ? 0b11000000 : 0b01000000;
         }
         return;
     }
     if (bit == 1) {
-        uint8_t height = get_screen_height();
         uint8_t* p0 = graphics_buffer + ((width * y * font_height + x * font_width) >> 3);
 //        uint8_t* pE = graphics_buffer + ((width * height) >> 3);
         uint8_t cf = color; // & 1; // TODO: mapping
@@ -543,7 +542,7 @@ static void graphics_rollup(uint8_t* graphics_buffer, uint32_t width) {
     }
 }
 
-static void common_print(char* buf) {
+static void common_print(uint8_t* buf) {
     uint8_t* graphics_buffer = get_buffer();
     if (!graphics_buffer) {
         return;
@@ -552,7 +551,7 @@ static void common_print(char* buf) {
     uint32_t height = get_screen_height();
     char c;
     if (!is_buffer_text()) {
-        while (c = *buf++) {
+        while ((c = *buf++)) {
             if (c == '\r') continue; // ignore DOS stile \r\n, only \n to start new line
             if (c == '\n') {
                 cur_x = 0;
@@ -573,7 +572,7 @@ static void common_print(char* buf) {
         return;
     }
     uint8_t* t_buf = graphics_buffer + width * 2 * cur_y + 2 * cur_x;
-    while (c = *buf++) {
+    while ((c = *buf++)) {
         if (c == '\r') continue; // ignore DOS stile \r\n, only \n to start new line
         if (c == '\n') {
             cur_x = 0;
@@ -587,17 +586,17 @@ static void common_print(char* buf) {
             cur_y++;
             t_buf = common_rollup(graphics_buffer, t_buf, width, height);
             *t_buf++ = c;
-            *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
+            *t_buf++ = (con_bgcolor << 4) | (con_color & 0xF);
             cur_x++;
         } else {
             *t_buf++ = c;
-            *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
+            *t_buf++ = (con_bgcolor << 4) | (con_color & 0xF);
         }
     }
 }
 
 static void common_backspace(void) {
-    char* graphics_buffer = get_buffer();
+    uint8_t* graphics_buffer = get_buffer();
     if (!graphics_buffer) return;
     uint32_t width = get_screen_width();
     uint32_t height = get_screen_height();
@@ -624,13 +623,13 @@ static void common_backspace(void) {
             cur_y = 0;
         }
     }
-    char* t_buf = graphics_buffer + width * 2 * cur_y + 2 * cur_x;
+    uint8_t* t_buf = graphics_buffer + width * 2 * cur_y + 2 * cur_x;
     *t_buf++ = ' ';
-    *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
+    *t_buf++ = (con_bgcolor << 4) | (con_color & 0xF);
 }
 
 static void common_draw_text(const char* string, int x, int y, uint8_t color, uint8_t bgcolor) {
-    char* graphics_buffer = get_buffer();
+    uint8_t* graphics_buffer = get_buffer();
     if (!graphics_buffer) return;
     uint32_t width = get_screen_width();
     uint32_t height = get_screen_height();
@@ -838,7 +837,7 @@ static void common_set_bgcolor(uint32_t color888) {
     if (video_type == HDMI_DRV) hdmi_set_palette(video_bgcolor, color888);
 }
 
-const static graphics_driver_t builtin_driver = {
+static const graphics_driver_t builtin_driver = {
     0, // ctx
     0, // init
     builtin_cleanup,
@@ -956,7 +955,7 @@ void draw_label(color_schema_t* pcs, int left, int top, int width, char* txt, bo
 void draw_box(color_schema_t* pcs, int left, int top, int width, int height, const char* title, const lines_t* plines) {
     draw_panel(pcs, left, top, width, height, title, 0);
     int y = top + 1;
-    for (int i = y; y < top + height - 1; ++y) {
+    for (; y < top + height - 1; ++y) {
         draw_label(pcs, left + 1, y, width - 2, "", false, false);
     }
     for (int i = 0, y = top + 1 + plines->toff; i < plines->sz; ++i, ++y) {
@@ -972,7 +971,7 @@ void draw_box(color_schema_t* pcs, int left, int top, int width, int height, con
     }
 }
 
-void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, char* title, char* bottom) {
+void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, const char* title, const char* bottom) {
     char line[width + 2];
     // top line
     for(int i = 1; i < width - 1; ++i) {

@@ -10,6 +10,7 @@ extern "C" {
 #include "ff.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include <string.h>
 #include "../../api/m-os-api-c-list.h"
 
 size_t get_heap_total();

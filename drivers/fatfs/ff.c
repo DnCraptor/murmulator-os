@@ -3677,7 +3677,7 @@ static FRESULT chk_swap (	/* FR_OK or FR_LOCKED */
 /*-----------------------------------------------------------------------*/
 /* Open or Create a File                                                 */
 /*-----------------------------------------------------------------------*/
-inline static FRESULT __always_inline(_f_open) (
+static __always_inline FRESULT _f_open (
 	FIL* fp,			/* Pointer to the blank file object */
 	const TCHAR* path,	/* Pointer to the file name */
 	BYTE mode			/* Access mode and open mode flags */
@@ -3889,7 +3889,7 @@ FRESULT f_open (
 /* Read File                                                             */
 /*-----------------------------------------------------------------------*/
 
-inline static FRESULT __always_inline(_f_read) (
+static __always_inline FRESULT _f_read (
 	FIL* fp, 	/* Open file to be read */
 	void* buff,	/* Data buffer to store the read data */
 	UINT btr,	/* Number of bytes to read */
@@ -4037,7 +4037,7 @@ FRESULT f_read (
 /* Write File                                                            */
 /*-----------------------------------------------------------------------*/
 
-inline static FRESULT __always_inline (_f_write) (
+static __always_inline FRESULT _f_write (
 	FIL* fp,			/* Open file to be written */
 	const void* buff,	/* Data to be written */
 	UINT btw,			/* Number of bytes to write */
@@ -4178,7 +4178,7 @@ FRESULT f_write (
 /* Synchronize the File                                                  */
 /*-----------------------------------------------------------------------*/
 
-inline static FRESULT __always_inline (_f_sync) (
+static __always_inline FRESULT _f_sync (
 	FIL* fp		/* Open file to be synced */
 )
 {
@@ -4986,7 +4986,7 @@ FRESULT f_getfree (
 /* Truncate File                                                         */
 /*-----------------------------------------------------------------------*/
 
-inline static FRESULT __always_inline( _f_truncate ) (
+static __always_inline FRESULT _f_truncate (
 	FIL* fp		/* Pointer to the file object */
 )
 {
@@ -7112,7 +7112,7 @@ uint32_t f_getfree32(FATFS * fs) {
 	LBA_t sect;
 	UINT i;
 	FFOBJID obj;
-    FRESULT res;
+    FRESULT res = FR_OK;
     /* If free_clst is valid, return it without full FAT scan */
 	if (fs->free_clst <= fs->n_fatent - 2) {
 		return fs->free_clst;
@@ -7120,7 +7120,7 @@ uint32_t f_getfree32(FATFS * fs) {
 	/* Scan FAT to obtain number of free clusters */
 	nfree = 0;
 	if (fs->fs_type == FS_FAT12) {	/* FAT12: Scan bit field FAT entries */
-		clst = 2; obj.fs = &fs;
+		clst = 2; obj.fs = fs;
 		do {
 			stat = get_fat(&obj, clst);
 			if (stat == 0xFFFFFFFF) { return 0; }

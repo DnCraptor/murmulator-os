@@ -123,13 +123,13 @@ bool __scratch_y("kbd_driver_text") handleScancode(const uint32_t ps2scancode) {
     size_t s;
     char c = 0;
     ks.input = ps2scancode;
-    if (ps2scancode == 0xE048 || ps2scancode == 0x48 && !(get_leds_stat() & PS2_LED_NUM_LOCK)) {
+    if (ps2scancode == 0xE048 || (ps2scancode == 0x48 && !(get_leds_stat() & PS2_LED_NUM_LOCK))) {
         ks.input = 0;
         if (cp866_handler) cp866_handler(CHAR_CODE_UP, ps2scancode);
         __c = CHAR_CODE_UP;
         return true;
     }
-    if (ps2scancode == 0xE050 || ps2scancode == 0x50 && !(get_leds_stat() & PS2_LED_NUM_LOCK)) {
+    if (ps2scancode == 0xE050 || (ps2scancode == 0x50 && !(get_leds_stat() & PS2_LED_NUM_LOCK))) {
         ks.input = 0;
         if (cp866_handler) cp866_handler(CHAR_CODE_DOWN, ps2scancode);
         __c = CHAR_CODE_DOWN;

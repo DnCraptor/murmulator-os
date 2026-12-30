@@ -178,7 +178,7 @@ void pcm_call() {
         m_let_process_it = false;
         return;
     }
-    int16_t* b = m_buff + m_off;
+    volatile int16_t* b = m_buff + m_off;
     uint32_t x = ((int32_t)*b) + 0x8000;
     outL = x >> 4;
     ++m_off;
@@ -191,7 +191,7 @@ void pcm_call() {
         outR = outL;
     }
     if (m_cb && m_off >= m_size) {
-        m_buff = m_cb(&m_size);
+        m_buff = (volatile int16_t*)m_cb((size_t*)&m_size);
         m_off = 0;
     }
     m_let_process_it = false;

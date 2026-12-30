@@ -983,8 +983,8 @@ void draw_box(color_schema_t* pcs, int left, int top, int width, int height, con
 }
 
 inline static 
-void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, char* title, char* bottom) {
-    typedef void (*fn_ptr_t)(color_schema_t* pcs, int left, int top, int width, int height, char* title, char* bottom);
+void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, const char* title, const char* bottom) {
+    typedef void (*fn_ptr_t)(color_schema_t* pcs, int left, int top, int width, int height, const char* title, const char* bottom);
     ((fn_ptr_t)_sys_table_ptrs[241])(pcs, left, top, width, height, title, bottom);
 }
 

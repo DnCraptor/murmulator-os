@@ -285,11 +285,11 @@ static bool is_app_flash_enough(uint32_t addr, uint32_t size) {
 }
 
 static void show_flash_range(uint32_t base, uint32_t end) {
-    goutf("Going to flash: [%Xh]-[%Xh] %dK\n", base, end, 1 + ((end - base) >> 10));
+    goutf("Going to flash: [%lXh]-[%lXh] %luK\n", base, end, 1 + ((end - base) >> 10));
 }
 
 static bool load_to_flash(uint8_t* buffer, uint32_t addr) {
-    goutf("Erase and write to flash, offset: %Xh\n", addr - XIP_BASE);
+    goutf("Erase and write to flash, offset: %lXh\n", addr - XIP_BASE);
     flash_block(buffer, addr - XIP_BASE);
     if (memcmp((const void*)addr, buffer, FLASH_SECTOR_SIZE) == 0) {
         return true;

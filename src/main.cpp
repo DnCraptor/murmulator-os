@@ -67,14 +67,12 @@ void __time_critical_func(render_core)() {
 static void __always_inline run_application() {
     multicore_reset_core1();
 
+    const uint32_t* vectors = (const uint32_t*)(XIP_BASE + 0x100);
+    *(volatile uint32_t*)(PPB_BASE + M0PLUS_VTOR_OFFSET) = (uint32_t)vectors;
     asm volatile (
-        "mov r0, %[start]\n"
-        "ldr r1, =%[vtable]\n"
-        "str r0, [r1]\n"
-        "ldmia r0, {r0, r1}\n"
-        "msr msp, r0\n"
-        "bx r1\n"
-        :: [start] "r" (XIP_BASE + 0x100), [vtable] "X" (PPB_BASE + M0PLUS_VTOR_OFFSET)
+        "msr msp, %0\n"
+        "bx %1\n"
+        :: "r" (vectors[0]), "r" (vectors[1])
     );
 
     __unreachable();
@@ -121,7 +119,7 @@ static cmd_ctx_t* set_default_vars() {
 static char* open_config(UINT* pbr) {
     FILINFO* pfileinfo = (FILINFO*)pvPortMalloc(sizeof(FILINFO));
     size_t file_size = 0;
-    char * cfn = "/config.sys";
+    const char* cfn = "/config.sys";
     if (f_stat(cfn, pfileinfo) != FR_OK || (pfileinfo->fattrib & AM_DIR)) {
         cfn = "/mos/config.sys";
         if (f_stat(cfn, pfileinfo) != FR_OK || (pfileinfo->fattrib & AM_DIR)) {
@@ -264,9 +262,9 @@ static void info(bool with_sd) {
     uint8_t rx[4];
     get_cpu_flash_jedec_id(rx);
     flash_size = (1 << rx[3]);
-    goutf("CPU %d MHz\n"
-          "SRAM %d KB\n"
-          "FLASH %d MB; JEDEC ID: %02X-%02X-%02X-%02X\n",
+    goutf("CPU %lu MHz\n"
+          "SRAM %lu KB\n"
+          "FLASH %lu MB; JEDEC ID: %02X-%02X-%02X-%02X\n",
           get_overclocking_khz() / 1000,
           ram32 >> 10,
           flash_size >> 20, rx[0], rx[1], rx[2], rx[3]
@@ -275,7 +273,7 @@ static void info(bool with_sd) {
     uint8_t rx8[8];
     psram_id(rx8);
     if (psram32) {
-        goutf("PSRAM %d MB; MF ID: %02x; KGD: %02x; EID: %02X%02X-%02X%02X-%02X%02X\n",
+        goutf("PSRAM %lu MB; MF ID: %02x; KGD: %02x; EID: %02X%02X-%02X%02X-%02X%02X\n",
               psram32 >> 20, rx8[0], rx8[1], rx8[2], rx8[3], rx8[4], rx8[5], rx8[6], rx8[7]
         );
     }
@@ -284,11 +282,11 @@ static void info(bool with_sd) {
         return;
     }
     FATFS* fs = get_mount_fs();
-    goutf("SDCARD %d FATs; %d free clusters (%d KB each)\n",
+    goutf("SDCARD %d FATs; %lu free clusters (%d KB each)\n",
           fs->n_fats, f_getfree32(fs), fs->csize >> 1
     );
-    if (swap_size()) goutf("SWAP %d KB; RAM: %d x %d bytes\n", swap_size() >> 10, swap_pages(), swap_page_size());
-    goutf("VRAM %d KB; video mode: %d x %d x %d bit\n"
+    if (swap_size()) goutf("SWAP %lu KB; RAM: %lu x %lu bytes\n", swap_size() >> 10, swap_pages(), swap_page_size());
+    goutf("VRAM %d KB; video mode: %lu x %lu x %d bit\n"
           "\n",
           get_buffer_size() >> 10, get_screen_width(), get_screen_height(), get_console_bitness()
     );
@@ -323,7 +321,7 @@ static void selectDRV1(void) {
 }
 
 static void selectDRV2(void) {
-    drv = DEFAULT_VIDEO_DRIVER == HDMI_DRV ? VGA_DRV : HDMI_DRV;
+    drv = DEFAULT_VIDEO_DRIVER == RGB_DRV ? HDMI_DRV : RGB_DRV;
     drv_selected = true;
 }
 
@@ -348,7 +346,7 @@ static kbd_state_t* process_input_on_boot() {
         if ( sc == 1 /* Esc */) {
             break;
         }
-        if ( (nespad_state & DPAD_START) && (nespad_state & DPAD_SELECT) || (sc ==0x44) /*F10*/ ) {
+        if ( ((nespad_state & DPAD_START) && (nespad_state & DPAD_SELECT)) || (sc ==0x44) /*F10*/ ) {
             caseF10();
         }
         // F12 or ENTER or START Boot to USB FIRMWARE UPDATE mode
@@ -376,7 +374,7 @@ static kbd_state_t* process_input_on_boot() {
             selectDRV1();
             break;
         }
-        // DPAD B start with VGA, if default is TV
+        // DPAD B start with the third output: RGB (TV), or HDMI, if default is RGB
         if ((nespad_state & DPAD_B)) {
             selectDRV2();
             break;
@@ -448,7 +446,7 @@ static void init(bool flash_request) {
         while (true) {
             nespad_read();
             int y = graphics_con_y();
-            goutf("Scancodes tester: %Xh   \n", ks->input);
+            goutf("Scancodes tester: %lXh   \n", ks->input);
             goutf("Joysticks' states: %02Xh %02Xh\n", nespad_state, nespad_state2);
             sleep_ms(50);
             graphics_set_con_pos(0, y);
