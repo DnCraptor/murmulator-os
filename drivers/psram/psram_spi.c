@@ -20,24 +20,26 @@ void psram_id(uint8_t rx[8]) {
 
 static psram_spi_inst_t psram_spi;
 
-#define ITE_PSRAM (1ul << 20)
-#define MAX_PSRAM (512ul << 20)
+#define MIN_PSRAM (1ul << 20)
+#define MAX_PSRAM (16ul << 20) // 24-bit address
+
+static uint32_t _psram_size = 0;
 
 uint32_t psram_size() {
-    static int32_t _res = -1;
-    int32_t res = 0;
-    if (_res != -1) {
-        return _res;
+    return _psram_size;
+}
+
+// An address out of the chip is the same as some lower one, so 0 is changed by a write to the end of the chip
+static uint32_t probe_psram() {
+    const uint32_t mark = 0x5AA5C33C;
+    uint32_t sz = MIN_PSRAM;
+    psram_write32(&psram_spi, 0, mark);
+    if (psram_read32(&psram_spi, 0) != mark) return 0;
+    for (; sz < MAX_PSRAM; sz <<= 1) {
+        psram_write32(&psram_spi, sz, ~sz);
+        if (psram_read32(&psram_spi, sz) != ~sz || psram_read32(&psram_spi, 0) != mark) break;
     }
-    for (res = ITE_PSRAM; res < MAX_PSRAM; res += ITE_PSRAM) {
-        psram_write32(&psram_spi, res, res);
-        if (res != psram_read32(&psram_spi, res)) {
-            res -= ITE_PSRAM;
-            return res;
-        }
-    }
-    _res = res - psram_read32(&psram_spi, ITE_PSRAM) + ITE_PSRAM;
-    return _res;
+    return sz;
 }
 
 // It should be integer to have all of SCK pulses equal. SCK is 63 - 94.5 MHz for 252 - 378 MHz of CPU,
@@ -48,7 +50,12 @@ static int psram_clkdiv(uint32_t cpu_khz) {
 
 uint32_t init_psram() {
     psram_spi = psram_spi_init_clkdiv(pio0, -1, psram_clkdiv(clock_get_hz(clk_sys) / 1000), true);
-    return psram_size();
+    uint32_t prev = 0;
+    for (int i = 0; i < 6; ++i, prev = _psram_size) { // the same size twice, a single read error should not change it
+        _psram_size = probe_psram();
+        if (prev && _psram_size == prev) return prev;
+    }
+    return _psram_size = 0;
 }
 
 void psram_reclock(uint32_t cpu_khz) {
@@ -56,9 +63,12 @@ void psram_reclock(uint32_t cpu_khz) {
 }
 
 void psram_cleanup() {
-    //logMsg("PSRAM cleanup"); // TODO: block mode, ensure diapason
-    for (uint32_t addr32 = (1ul << 20); addr32 < (2ul << 20); addr32 += 4) {
-        psram_write32(&psram_spi, addr32, 0);
+    uint8_t cmd[6 + 16] = { (4 + 16) * 8, 0, 0x02u }; // bits to write, bits to read, write command, address, data
+    for (uint32_t addr32 = 0; addr32 < _psram_size; addr32 += 16) {
+        cmd[3] = addr32 >> 16;
+        cmd[4] = addr32 >> 8;
+        cmd[5] = addr32;
+        pio_spi_write_dma_blocking(&psram_spi, cmd, sizeof(cmd));
     }
 }
 

@@ -3649,6 +3649,32 @@ FRESULT f_mount (
 
 
 /*-----------------------------------------------------------------------*/
+/* The swap file is always opened, nobody should change it               */
+/*-----------------------------------------------------------------------*/
+DWORD swap_sclust;	/* Top cluster of the swap file, 0 - swap is off */
+
+static FRESULT chk_swap (	/* FR_OK or FR_LOCKED */
+	DIR* dp			/* Directory object pointing the found file */
+)
+{
+	FATFS *fs = dp->obj.fs;
+	DWORD cl;
+
+#if FF_FS_EXFAT
+	if (fs->fs_type == FS_EXFAT) {
+		cl = ld_dword(fs->dirbuf + XDIR_FstClus);
+	} else
+#endif
+	{
+		cl = ld_clust(fs, dp->dir);
+	}
+	return cl != 0 && cl == swap_sclust ? FR_LOCKED : FR_OK;
+}
+
+
+
+
+/*-----------------------------------------------------------------------*/
 /* Open or Create a File                                                 */
 /*-----------------------------------------------------------------------*/
 inline static FRESULT __always_inline(_f_open) (
@@ -3687,6 +3713,9 @@ inline static FRESULT __always_inline(_f_open) (
 				res = chk_lock(&dj, (mode & ~FA_READ) ? 1 : 0);		/* Check if the file can be used */
 			}
 #endif
+			else if (mode & ~FA_READ) {
+				res = chk_swap(&dj);
+			}
 		}
 		/* Create or Open a file */
 		if (mode & (FA_CREATE_ALWAYS | FA_OPEN_ALWAYS | FA_CREATE_NEW)) {
@@ -4469,7 +4498,7 @@ FRESULT f_getcwd (
 /* Seek File Read/Write Pointer                                          */
 /*-----------------------------------------------------------------------*/
 
-FRESULT f_lseek (
+static FRESULT _f_lseek (
 	FIL* fp,		/* Pointer to the file object */
 	FSIZE_t ofs		/* File pointer from top of file */
 )
@@ -4484,7 +4513,6 @@ FRESULT f_lseek (
 	DWORD *tbl;
 	LBA_t dsc;
 #endif
-	vTaskSuspendAll();;
 	res = validate(&fp->obj, &fs);		/* Check validity of the file object */
 	if (res == FR_OK) res = (FRESULT)fp->err;
 #if FF_FS_EXFAT && !FF_FS_READONLY
@@ -4492,10 +4520,7 @@ FRESULT f_lseek (
 		res = fill_last_frag(&fp->obj, fp->clust, 0xFFFFFFFF);	/* Fill last fragment on the FAT if needed */
 	}
 #endif
-	if (res != FR_OK) {
-		xTaskResumeAll();;
-		LEAVE_FF(fs, res);
-	}
+	if (res != FR_OK) LEAVE_FF(fs, res);
 
 #if FF_USE_FASTSEEK
 	if (fp->cltbl) {	/* Fast seek */
@@ -4625,8 +4650,18 @@ FRESULT f_lseek (
 			fp->sect = nsect;
 		}
 	}
-	xTaskResumeAll();;
 	LEAVE_FF(fs, res);
+}
+
+FRESULT f_lseek (
+	FIL* fp,		/* Pointer to the file object */
+	FSIZE_t ofs		/* File pointer from top of file */
+)
+{
+	vTaskSuspendAll();;
+	FRESULT res = _f_lseek(fp, ofs);
+	xTaskResumeAll();;
+	return res;
 }
 
 
@@ -5040,6 +5075,8 @@ FRESULT f_unlink (
 			} else {
 				if (dj.obj.attr & AM_RDO) {
 					res = FR_DENIED;		/* Cannot remove R/O object */
+				} else {
+					res = chk_swap(&dj);
 				}
 			}
 			if (res == FR_OK) {
@@ -5206,6 +5243,7 @@ FRESULT f_rename (
 		INIT_NAMBUF(fs);
 		res = follow_path(&djo, path_old);			/* Check old object */
 		if (res == FR_OK && (djo.fn[NSFLAG] & (NS_DOT | NS_NONAME))) res = FR_INVALID_NAME;	/* Check validity of name */
+		if (res == FR_OK) res = chk_swap(&djo);
 #if FF_FS_LOCK != 0
 		if (res == FR_OK) {
 			res = chk_lock(&djo, 2);

@@ -64,16 +64,6 @@ void __time_critical_func(render_core)() {
     __unreachable();
 }
 
-inline static void tokenizeCfg(char* s, size_t sz) {
-    size_t i = 0;
-    for (; i < sz; ++i) {
-        if (s[i] == '=' || s[i] == '\n' || s[i] == '\r') {
-            s[i] = 0;
-        }
-    }
-    s[i] = 0;
-}
-
 static void __always_inline run_application() {
     multicore_reset_core1();
 
@@ -170,66 +160,47 @@ static void load_config_sys() {
     UINT br;
     char* buff = open_config(&br);
     if (buff) {
-        tokenizeCfg(buff, br);
-        char *t = buff;
-        while (t - buff < br) {
-            // goutf("%s\n", t);
-            if (strcmp(t, PATH) == 0) {
-                t = next_token(t);
-                set_ctx_var(ctx, PATH, t);
-            } else if (strcmp(t, TEMP) == 0) {
-                t = next_token(t);
-                set_ctx_var(ctx, TEMP, t);
-                f_mkdir(t);
+        const char* end = buff + br;
+        for (char *t = buff, *next; t < end; t = next) { // KEY=value
+            for (next = t; *next && *next != '\r' && *next != '\n'; ++next);
+            *next++ = 0;
+            char* v = strchr(t, '=');
+            if (!v || !v[1]) continue;
+            *v++ = 0;
+            if (strcmp(t, TEMP) == 0) {
+                f_mkdir(v);
                 b_temp = true;
-            } else if (strcmp(t, COMSPEC) == 0) {
-                t = next_token(t);
-                set_ctx_var(ctx, COMSPEC, t);
+            } else if (strcmp(t, BASE) == 0) {
+                f_mkdir(v);
+                b_base = true;
+            } else if (strcmp(t, CD) == 0) {
+                cd = v;
+                f_mkdir(v);
+                continue;
             } else if (strcmp(t, SWAP) == 0) {
-                t = next_token(t);
-                init_vram(t);
+                init_vram(v);
                 b_swap = true;
+                continue;
             } else if (strcmp(t, "GMODE") == 0) { // TODO: FONT
-                t = next_token(t);
-                int mode = atoi(t);
-                graphics_set_mode(mode);
-            } else if (strcmp(t, "DRIVER") == 0) {
-                t = next_token(t);
-                // TODO:
+                graphics_set_mode(atoi(v));
+                continue;
+            } else if (strcmp(t, "DRIVER") == 0) { // TODO:
+                continue;
             } else if (strcmp(t, "CPU") == 0) {
-                t = next_token(t);
-                int cpu = atoi(t);
+                int cpu = atoi(v);
                 if (cpu >= CPU_MIN_MHZ && cpu <= CPU_MAX_MHZ) {
                     set_overclocking(cpu * 1000);
                 }
-            } else if (strcmp(t, BASE) == 0) {
-                t = next_token(t);
-                set_ctx_var(ctx, BASE, t);
-                f_mkdir(t);
-                b_base = true;
-            } else if (strcmp(t, CD) == 0) {
-                t = next_token(t);
-                cd = t;
-                f_mkdir(t);
-            } else {
-                char* k = copy_str(t);
-                t = next_token(t);
-                set_ctx_var(ctx, k, t);
+                continue;
             }
-            t = next_token(t);
+            set_ctx_var(ctx, get_ctx_var(ctx, t) ? t : copy_str(t), v); // a name of a new variable is not copied there
         }
     }
     set_ctx_var(ctx, CD, cd);
     if (buff) vPortFree(buff);
     if (!b_temp) f_mkdir(ctmp);
     if (!b_base) f_mkdir(MOS);
-    if (!b_swap) {
-        char* t1 = "/tmp/pagefile.sys 1M 64K 4K";
-        char* t2 = (char*)pvPortMalloc(strlen(t1) + 1);
-        strcpy(t2, t1);
-        init_vram(t2);
-        vPortFree(t2);
-    }
+    if (!b_swap) init_vram("/tmp/pagefile.sys");
     overclocking_apply();
 }
 
@@ -290,9 +261,7 @@ static void info(bool with_sd) {
     goutf("SDCARD %d FATs; %d free clusters (%d KB each)\n",
           fs->n_fats, f_getfree32(fs), fs->csize >> 1
     );
-    goutf("SWAP %d MB; RAM: %d KB; pages index: %d x %d KB\n",
-          swap_size() >> 20, swap_base_size() >> 10, swap_pages(), swap_page_size() >> 10
-    );
+    if (swap_size()) goutf("SWAP %d KB; RAM: %d x %d bytes\n", swap_size() >> 10, swap_pages(), swap_page_size());
     goutf("VRAM %d KB; video mode: %d x %d x %d bit\n"
           "\n",
           get_buffer_size() >> 10, get_screen_width(), get_screen_height(), get_console_bitness()

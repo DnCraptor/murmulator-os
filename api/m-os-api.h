@@ -210,6 +210,7 @@ inline static double __ddu32_div(double x, uint32_t y) {
     return ((ddu32_ptr_t)_sys_table_ptrs[89])(x, y);
 }
 
+/// 0 - there is no swap, or it is switched off after an error of SD-card (check it after the work with swap too)
 inline static uint32_t swap_size() {
     return ((u32v_ptr_t)_sys_table_ptrs[90])();
 }
