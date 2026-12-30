@@ -207,6 +207,7 @@ void pcm_cleanup(void) {
     m_channels = 0;
     m_let_process_it = false;
 #else
+    m_channels = 0; // the buffer should not be used by the next player
     uint16_t o = 0;
     pwm_set_gpio_level(PWM_PIN0, o); // Право
     pwm_set_gpio_level(PWM_PIN1, o); // Лево
