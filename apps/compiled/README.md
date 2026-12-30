@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.3.9<br/>
+Murmulator OS v.0.3.10<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -24,7 +24,7 @@ elfinfo [file] - provide .elf file info<br/>
 psram - provide some psram info. Use Ctrl+C to interrupt.<br/>
 swap - provide some swap info. Use Ctrl+C to interrupt.<br/>
 sram - reference speed of swap base SRAM. Use Ctrl+C to interrupt.<br/>
-cpu - show current CPU freq. and dividers, `cpu [NNN]` - change freq. to NNN MHz (it may hang on such action)<br/>
+cpu - show current CPU freq. and dividers, `cpu [NNN]` - change freq. to NNN MHz (124 - 449, the closest supported one is set; HDMI needs 252 or more), `cpu [VCO] [N1] [N2]` - the same by PLL settings, like `cpu 1512 4 1`<br/>
 mem - show current memory state<br/>
 set - show or set environment variables<br/>
 mode [#] - set video-mode, for now it is supported:<br/>
@@ -78,6 +78,7 @@ COMSPEC - a path to command interpretator<br/>
 PATH - list of directories to lookup for applications (after BASE and CD)<br/>
 Directories in the config.sys are counted from the root of SD-card.<br/>
 GMODE - set initial graphics mode<br/>
+CPU - set initial CPU freq. in MHz (see `cpu`)<br/>
 TEMP - specify a folder with temporary files<br/>
 
 # Boot-loader mode
