@@ -129,7 +129,7 @@
 #define configSUPPORT_STATIC_ALLOCATION         0
 #define configSUPPORT_DYNAMIC_ALLOCATION        1
 // 100 + 128
-#define configTOTAL_HEAP_SIZE                   (228*1024)
+#define configTOTAL_HEAP_SIZE                   (234*1024)
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
 /* Hook function related definitions. */
