@@ -423,6 +423,20 @@ void install_graphics_driver(graphics_driver_t* gd) {
     DBG_PRINT("install_graphics_driver exit\n");
 }
 
+// A driver, installed by an application, is not touched
+void graphics_reclock(void) {
+    if (graphics_driver == &internal_vga_driver) vga_reclock();
+#ifdef HDMI
+    if (graphics_driver == &internal_hdmi_driver) hdmi_reclock();
+#endif
+#ifdef TV
+    if (graphics_driver == &internal_tv_driver) tv_reclock();
+#endif
+#ifdef SOFTTV
+    if (graphics_driver == &internal_stv_driver) stv_reclock();
+#endif
+}
+
 bool graphics_set_mode(int mode) {
     if(graphics_driver && graphics_driver->set_mode) {
         return graphics_driver->set_mode(mode);

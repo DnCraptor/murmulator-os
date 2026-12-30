@@ -78,6 +78,12 @@ void init_sound() {
 #endif
 }
 
+void sound_reclock(void) {
+#ifdef I2S_SOUND
+    if (m_i2s_ready) i2s_set_clkdiv(&i2s_config);
+#endif
+}
+
 void blimp(uint32_t count, uint32_t tiks_to_delay) {
 #ifndef I2S_SOUND
     for (uint32_t i = 0; i < count; ++i) {

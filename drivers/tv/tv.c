@@ -590,8 +590,8 @@ void tv_init_inner(const output_format_e output_format) {
     sm_config_set_out_shift(&c_c, true, true, 16);
     sm_config_set_fifo_join(&c_c, PIO_FIFO_JOIN_TX);
 
-    sm_config_set_clkdiv(&c_c, clock_get_hz(clk_sys) / (2 * v_mode.CLK_SPD));
     pio_sm_init(PIO_VIDEO, SM_video, offs_prg0, &c_c);
+    tv_reclock();
     pio_sm_set_enabled(PIO_VIDEO, SM_video, true);
 
     //настройки DMA
@@ -749,6 +749,10 @@ void tv_set_bgcolor(uint32_t color888) //определяем зарезерви
 {
     tv_set_palette(255, color888);
 };
+
+void tv_reclock(void) {
+    if (SM_video >= 0) pio_sm_set_clkdiv(PIO_VIDEO, SM_video, clock_get_hz(clk_sys) / (2 * v_mode.CLK_SPD));
+}
 
 void tv_driver_init(void) {
     lines_buf = pvPortCalloc(N_LINE_BUF * LINE_SIZE_MAX >> 2, sizeof(uint32_t));

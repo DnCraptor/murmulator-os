@@ -60,6 +60,17 @@ void i2s_deinit(i2s_config_t *i2s_config) {
 }
 
 /**
+ * Set the PIO divider according to sample_freq and the current clk_sys
+ */
+void i2s_set_clkdiv(const i2s_config_t *i2s_config) {
+    uint32_t divider = clock_get_hz(clk_sys) * 4 / i2s_config->sample_freq; // avoid arithmetic overflow
+#ifdef AUDIO_CS4334
+    divider >>= 3;
+#endif
+    pio_sm_set_clkdiv_int_frac(i2s_config->pio, i2s_config->sm, divider >> 8u, divider & 0xffu);
+}
+
+/**
  * Initialize the I2S driver. Must be called before calling i2s_write or i2s_dma_write
  * i2s_config: I2S context obtained by i2s_get_default_config()
  */
@@ -76,19 +87,14 @@ void i2s_init(i2s_config_t *i2s_config) {
     
     i2s_config->sm = pio_claim_unused_sm(i2s_config->pio, true);
 
-    /* Set PIO clock */
-    uint32_t system_clock_frequency = clock_get_hz(clk_sys);
-    uint32_t divider = system_clock_frequency * 4 / i2s_config->sample_freq; // avoid arithmetic overflow
-
 #ifdef AUDIO_CS4334
     uint offset = pio_add_program(i2s_config->pio, &audio_i2s_cs4334_program);
     audio_i2s_cs4334_program_init(i2s_config->pio, i2s_config->sm , offset, i2s_config->data_pin , i2s_config->clock_pin_base);
-    divider >>= 3;
 #else
     i2s_config->program_offset = pio_add_program(i2s_config->pio, &audio_i2s_program);
     audio_i2s_program_init(i2s_config->pio, i2s_config->sm, i2s_config->program_offset, i2s_config->data_pin , i2s_config->clock_pin_base);
 #endif
-    pio_sm_set_clkdiv_int_frac(i2s_config->pio, i2s_config->sm , divider >> 8u, divider & 0xffu);
+    i2s_set_clkdiv(i2s_config);
     pio_sm_set_enabled(i2s_config->pio, i2s_config->sm, false);
 #endif
     /* Allocate memory for the DMA buffer */

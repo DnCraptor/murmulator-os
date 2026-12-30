@@ -30,6 +30,8 @@ extern "C" {
 
 int graphics_get_default_mode(void);
 void graphics_init(int drv_type);
+/// to be called after a change of the CPU freq.
+void graphics_reclock(void);
 void graphics_set_buffer(uint8_t* buffer);
 void graphics_set_offset(int x, int y);
 void graphics_set_bgcolor(uint32_t color888);

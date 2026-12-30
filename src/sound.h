@@ -2,6 +2,9 @@
 
 void init_sound();
 
+/// to be called after a change of the CPU freq.
+void sound_reclock(void);
+
 void blimp(uint32_t count, uint32_t tiks_to_delay);
 void pcm_setup(int hz);
 void pcm_cleanup(void);

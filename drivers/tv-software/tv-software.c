@@ -39,6 +39,8 @@ typedef struct tv_out_mode_t {
     bool cb_sync_PI_shift_half_frame;
 } tv_out_mode_t;
 
+static double stv_color_freq = 0; // for stv_reclock
+
 //параметры по умолчанию
 static tv_out_mode_t __scratch_y("stv_bss") tv_out_mode = {
     .tv_system = g_TV_OUT_NTSC,
@@ -227,9 +229,13 @@ void graphics_set_modeTV(tv_out_mode_t mode) {
     };
     video_mode.LVL_BLACK_TMPL = CONV_DAC(video_mode.LVL_BLACK) | (1 << SYNC_PIN);
 
-    sm_config_set_clkdiv(PIO_VIDEO->sm, clock_get_hz(clk_sys) / (color_freq * 4));
-
+    stv_color_freq = color_freq;
+    stv_reclock();
 };
+
+void stv_reclock(void) {
+    if (stv_color_freq) sm_config_set_clkdiv(PIO_VIDEO->sm, clock_get_hz(clk_sys) / (stv_color_freq * 4));
+}
 
 static uint32_t __scratch_y("stv_bss") cbNORM[2][10]; //цветовая вспышка 80байт
 static uint32_t __scratch_y("stv_bss") cbINV[2][10]; //цветовая вспышка	инвертированная 80 байт

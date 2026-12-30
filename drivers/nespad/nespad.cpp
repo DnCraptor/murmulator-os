@@ -29,7 +29,7 @@ static inline pio_sm_config nespad_program_get_default_config(uint offset) {
 }
 
 static PIO pio = pio1;
-static uint8_t sm = -1;
+static int sm = -1;
 uint8_t nespad_state  = 0;  // Joystick 1
 uint8_t nespad_state2 = 0;  // Joystick 2
 
@@ -68,6 +68,11 @@ bool nespad_begin(uint32_t cpu_khz, uint8_t clkPin, uint8_t dataPin,uint8_t latP
     return true; // Success
   }
   return false;
+}
+
+// Keep 1 MHz clock after a change of the CPU freq.
+extern "C" void nespad_reclock(uint32_t cpu_khz) {
+  if (sm >= 0) pio_sm_set_clkdiv_int_frac(pio, sm, cpu_khz / 1000, 0);
 }
 
 

@@ -27,7 +27,6 @@ extern "C" {
 #include "keyboard.h"
 #include "cmd.h"
 #include "hardfault.h"
-#include "hardware/exception.h"
 #include "ram_page.h"
 #include "overclock.h"
 #include "app.h"
@@ -200,8 +199,8 @@ static void load_config_sys() {
             } else if (strcmp(t, "CPU") == 0) {
                 t = next_token(t);
                 int cpu = atoi(t);
-                if (cpu > 123 && cpu < 450) {
-                    set_last_overclocking(cpu * 1000);
+                if (cpu >= CPU_MIN_MHZ && cpu <= CPU_MAX_MHZ) {
+                    set_overclocking(cpu * 1000);
                 }
             } else if (strcmp(t, BASE) == 0) {
                 t = next_token(t);
@@ -231,9 +230,7 @@ static void load_config_sys() {
         init_vram(t2);
         vPortFree(t2);
     }
-    uint32_t overclocking = get_overclocking_khz();
-    set_sys_clock_khz(overclocking, true);
-    set_last_overclocking(overclocking);
+    overclocking_apply();
 }
 
 const char* tmp = "Murmulator (RP2040) OS v." MOS_VERSION_STR;
@@ -266,7 +263,7 @@ static void startup_vga(void) {
 }
 
 static void info(bool with_sd) {
-    uint32_t ram32 = 264 << 10;// get_cpu_ram_size();
+    uint32_t ram32 = get_cpu_ram_size();
     uint8_t rx[4];
     get_cpu_flash_jedec_id(rx);
     flash_size = (1 << rx[3]);
@@ -473,9 +470,7 @@ static void init(bool flash_request) {
     hw_set_bits(&vreg_and_chip_reset_hw->vreg, VREG_AND_CHIP_RESET_VREG_VSEL_BITS);
     sleep_ms(10);
 
-    uint32_t overclocking = get_overclocking_khz();
-    set_sys_clock_khz(overclocking, true);
-    set_last_overclocking(overclocking);
+    overclocking_apply();
 
     keyboard_init();
     nespad_begin(clock_get_hz(clk_sys) / 1000, NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
@@ -524,7 +519,6 @@ static void init(bool flash_request) {
 
     startup_vga();
     graphics_set_mode(graphics_get_default_mode());
-    exception_set_exclusive_handler(HARDFAULT_EXCEPTION, hardfault_handler);
     if (flash_request) {
         show_logo(true);
         graphics_set_con_pos(0, 1);

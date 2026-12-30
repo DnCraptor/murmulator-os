@@ -29,7 +29,8 @@ typedef struct to_flash_rec {
 } to_flash_rec_t;
 
 size_t free_app_flash(void) {
-    return flash_size - (OS_FLASH_SIZE << 10) - (flash_addr - XIP_BASE);
+    const size_t limit = XIP_BASE + flash_size - LAUNCHER_RESERVED_SIZE; // the same as on a load of an application
+    return flash_addr < limit ? limit - flash_addr : 0;
 }
 
 // It should be placed in RAM: os_update overwrites the flash of M-OS itself by flash_block()

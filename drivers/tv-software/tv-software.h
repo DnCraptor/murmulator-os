@@ -32,6 +32,7 @@ extern const uint8_t textmode_palette[16];
 
 int stv_get_default_mode(void);
 void stv_driver_init(void);
+void stv_reclock(void);
 void stv_cleanup(void);
 void stv_set_mode(int mode);
 bool stv_is_mode_text(int mode);

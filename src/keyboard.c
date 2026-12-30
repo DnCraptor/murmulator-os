@@ -221,13 +221,9 @@ bool __scratch_y("kbd_driver_text") handleScancode(const uint32_t ps2scancode) {
         return true;
     }
     if (ks.bTabPressed && ks.bCtrlPressed) {
-        if (ks.bPlusPressed) {
-            set_overclocking(get_overclocking_khz() + 1000);
-            overclocking();
-        }
-        if (ks.bMinusPressed) {
-            set_overclocking(get_overclocking_khz() - 1000);
-            overclocking();
+        if (ks.bPlusPressed || ks.bMinusPressed) {
+            overclocking_step(ks.bPlusPressed ? 1 : -1);
+            return true;
         }
     }
     if (c || ks.input < 86) {

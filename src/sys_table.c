@@ -165,7 +165,7 @@ unsigned long __in_systable() __aligned(4096) sys_table_ptrs[] = {
     overclocking_ex, // 102
     get_overclocking_khz, // 103
     set_overclocking, // 104
-    set_sys_clock_pll, // 105
+    overclocking_pll, // 105, set_sys_clock_pll
     check_sys_clock_khz, // 106
     //
     next_token, // 107

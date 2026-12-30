@@ -1,8 +1,10 @@
 #include "psram_spi.h"
+#include <hardware/clocks.h>
 
 #ifndef PSRAM
 // No PSRAM on the board: the pins belong to other devices, only M-OS API is provided
 uint32_t init_psram() { return 0; }
+void psram_reclock(uint32_t cpu_khz) {}
 uint32_t psram_size() { return 0; }
 void psram_cleanup() {}
 void write8psram(uint32_t addr32, uint8_t v) {}
@@ -38,9 +40,19 @@ uint32_t psram_size() {
     return _res;
 }
 
+// It should be integer to have all of SCK pulses equal. SCK is 63 - 94.5 MHz for 252 - 378 MHz of CPU,
+// and it should not be faster for the higher CPU freq.
+static int psram_clkdiv(uint32_t cpu_khz) {
+    return cpu_khz > 378000 ? 3 : 2;
+}
+
 uint32_t init_psram() {
-    psram_spi = psram_spi_init_clkdiv(pio0, -1, 2.0, true);
+    psram_spi = psram_spi_init_clkdiv(pio0, -1, psram_clkdiv(clock_get_hz(clk_sys) / 1000), true);
     return psram_size();
+}
+
+void psram_reclock(uint32_t cpu_khz) {
+    if (psram_spi.pio) pio_sm_set_clkdiv_int_frac(psram_spi.pio, psram_spi.sm, psram_clkdiv(cpu_khz), 0);
 }
 
 void psram_cleanup() {

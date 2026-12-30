@@ -519,8 +519,8 @@ static inline bool inner_init() {
     sm_config_set_out_shift(&c_c, true, true, 30);
     sm_config_set_fifo_join(&c_c, PIO_FIFO_JOIN_TX);
 
-    sm_config_set_clkdiv(&c_c, clock_get_hz(clk_sys) / 252000000.0f);
     pio_sm_init(PIO_VIDEO, SM_video, offs_prg0, &c_c);
+    hdmi_reclock();
     pio_sm_set_enabled(PIO_VIDEO, SM_video, true);
 
     //настройки DMA
@@ -735,6 +735,14 @@ void hdmi_clr_scr(const uint8_t color) {
     if (graphics_buffer) {
         memset(graphics_buffer, color, (graphics_buffer_height * graphics_buffer_width * bitness) >> 3);
     }
+}
+
+// 252 Mbit/s per lane. PIO is not able to work faster than CPU: the picture is just slower below 252 MHz
+void hdmi_reclock(void) {
+    if (SM_video < 0) return;
+    uint32_t div = clock_get_hz(clk_sys) / (252000000 / 256); // 8 bits of the fraction
+    if (div < 256) div = 256;
+    pio_sm_set_clkdiv_int_frac(PIO_VIDEO, SM_video, div >> 8, div & 0xFF);
 }
 
 void hdmi_driver_init(void) {

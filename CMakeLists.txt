@@ -22,7 +22,7 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_VERSION "0.3.9")
+set(MOS_VERSION "0.3.10")
 
 # Target board, the names are the same as in pico-launcher:
 #  m1p1 - Murmulator 1.x

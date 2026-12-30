@@ -21,6 +21,7 @@ typedef enum {
 
 int tv_get_default_mode(void);
 void tv_driver_init(void);
+void tv_reclock(void);
 void tv_cleanup(void);
 void tv_set_mode(int mode);
 bool tv_is_mode_text(int mode);
