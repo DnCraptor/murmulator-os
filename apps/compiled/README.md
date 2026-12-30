@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.5.0<br/>
+Murmulator OS v.0.5.1<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -37,6 +37,7 @@ mode [#] - set video-mode, for now it is supported:<br/>
 less - show not more than one page of other command in pipe, like `ls | less`. Use Ctrl+C for exit.<br/>
 hex [file]/[@addr] - show file or RAM as hexidecimal dump. Use Ctrl+C to interrupt.<br/>
 tail [-n #] [file] - show specified (or 10) last lines from the file. Use Ctrl+C to interrupt.<br/>
+os_update [file] - update M-OS from the murmulator-os-*.uf2 file, the firmware installed by M-OS stays in place<br/>
 usb [on/off] - start a process to mount murmulator CD-card as USB-drive (NESPAD [B] button in mc)<br/>
 mc - Murmulator Commander, use [CTRL]+[O] to show console, and [CTRL]+[Enter] for fast type current file path<br/>
 <li>
@@ -95,6 +96,6 @@ Press [F10] (DPAD [START]+[SELECT]) and hold on the Murmulator reset or power-on
 Press [F11] or [SPACE] (DPAD [SELECT]) and hold on the Murmulator reset or power-on, in this case uf2 application startup will be skip and you will return to the M-OS. And in case DPAD [B] button is also hold, it automounts SD-Cart as USB-drive.<br/>
 Press [F12] or [ENTER] (DPAD [START]) and hold on the Murmulator reset or power-on, in case you want to start USB-drive mode prior starting M-OS.<br/>
 Press [TAB] (DPAD [A]) and hold on the Murmulator reset or power-on, in case you want to replace default output by seconday driver.<br/>
-Press DPAD [B] and hold on the Murmulator reset or power-on, in case you want to switch default output to third output.<br/>
+Press DPAD [B] and hold on the Murmulator reset or power-on, in case you want to switch default output to third output (RGB for VGA or HDMI by default). `DRIVER=/MOS/rgb.drv` in the config.sys does it without a gamepad.<br/>
 Press [HOME] and hold on the Murmulator reset or power-on, in case you want  start USB-drive mode prior starting M-OS.<br/>
 Press [ESC] and hold on the Murmulator reset or power-on, to boot (skip waiting for other key-cases).<br/>
