@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.3.14<br/>
+Murmulator OS v.0.4.0<br/>
 <br/>
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -28,6 +28,10 @@ Target board is selected by `-DMOS_BOARD=...` option of cmake, the names are the
  - PCp1 - Olimex RP2040-PICO-PC, HDMI and PWM sound only. External PS/2 keyboard (CLK - GP0, DATA - GP1) or NES gamepad (CLK - GP5, DATA - GP20, LATCH - GP9) is required, since USB keyboards are not supported. It is not tested on hardware yet<br/>
 <br/>
 Sound: `-DI2S=ON` (default) - I2S DAC, `-DI2S=OFF` - PWM.<br/>
+<br/>
+# Applications
+Applications in /MOS folder have MEZ format since 0.4.0: it is a compact image, that is made from a relocatable .elf file. Previous versions of M-OS are not able to run them, so update the firmware first. Applications in .elf format are still supported (`-DMOS_ELF=OFF` option of cmake excludes it to save 3 KB of flash).<br/>
+`python3 tools/elf2mez.py [app.elf] [app]` - convert an application, `python3 tools/elf2mez.py [app]` - show info about the converted one. Python 3 is required, as for Pico SDK. Format is described in src/mez.h, `add_mez_output` function from tools/mez.cmake converts an application on build.<br/>
 <br/>
 # MOS build hints:
  - use SDK 1.5.1 https://github.com/raspberrypi/pico-setup-windows/releases<br/>

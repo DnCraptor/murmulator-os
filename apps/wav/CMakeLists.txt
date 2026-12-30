@@ -72,8 +72,5 @@ set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 pico_enable_stdio_usb(${PROJECT_NAME} 0)
 
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E rename
-        $<TARGET_FILE:${PROJECT_NAME}>
-        ${COMPILED_DIR}/${BUILD_NAME}
-)
+include(${CMAKE_CURRENT_LIST_DIR}/../../tools/mez.cmake)
+add_mez_output(${PROJECT_NAME} ${COMPILED_DIR}/${BUILD_NAME})

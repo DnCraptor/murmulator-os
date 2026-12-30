@@ -105,9 +105,44 @@ void run_app(char * name) {
     xTaskCreate(vAppTask, name, 2048, NULL, configMAX_PRIORITIES - 1, NULL);
 }
 
+#include "mez.h"
+#if MOS_ELF
 #include "elf32.h"
 
 static const char* s = "Unexpected ELF file";
+
+static bool is_elf_app(const elf32_header* ehdr, uint32_t size, const char* name) {
+    if (ehdr->common.magic != ELF_MAGIC || size != sizeof(elf32_header)) {
+        goutf("It is not an application: '%s'\n", name);
+        return false;
+    }
+    if (ehdr->common.version != 1 || ehdr->common.version2 != 1) {
+        goutf("%s '%s' version: %d:%ld\n", s, name, ehdr->common.version, ehdr->common.version2);
+        return false;
+    }
+    if (ehdr->common.arch_class != 1 || ehdr->common.endianness != 1) {
+        goutf("%s '%s' class: %d; endian: %d\n", s, name, ehdr->common.arch_class, ehdr->common.endianness);
+        return false;
+    }
+    if (ehdr->common.machine != EM_ARM) {
+        goutf("%s '%s' machine type: %d; expected: %d\n", s, name, ehdr->common.machine, EM_ARM);
+        return false;
+    }
+    if (ehdr->common.type != ET_REL || ehdr->sh_entry_size != sizeof(elf32_shdr)) {
+        goutf("%s '%s' type: %d; expected: %d (relocatable)\n", s, name, ehdr->common.type, ET_REL);
+        return false;
+    }
+    if (ehdr->common.abi != 0) {
+        goutf("%s '%s' ABI type: %d; expected: %d\n", s, name, ehdr->common.abi, 0);
+        return false;
+    }
+    if (ehdr->flags & EF_ARM_ABI_FLOAT_HARD) {
+        goutf("%s '%s' EF_ARM_ABI_FLOAT_HARD: %04lXh\n", s, name, ehdr->flags);
+        return false;
+    }
+    return true;
+}
+#endif
 
 bool is_new_app(cmd_ctx_t* ctx) {
     if (!ctx->orig_cmd) {
@@ -120,43 +155,29 @@ bool is_new_app(cmd_ctx_t* ctx) {
         goutf("Unable to open file: '%s'\n", ctx->orig_cmd);
         return false;
     }
-    struct elf32_header ehdr;
+    union {
+        uint32_t magic;
+#if MOS_ELF
+        elf32_header elf;
+#endif
+    } h = { 0 };
     UINT rb;
-    if (f_read(f, &ehdr, sizeof(ehdr), &rb) != FR_OK || rb != sizeof(ehdr)) {
-        f_close(f);
-        vPortFree(f);
-        goutf("Unable to read an ELF file header: '%s'\n", ctx->orig_cmd);
-        return false;
-    }
+    const bool ok = f_read(f, &h, sizeof(h), &rb) == FR_OK && rb >= sizeof(h.magic);
     f_close(f);
     vPortFree(f);
-    if (ehdr.common.magic != ELF_MAGIC) {
-        goutf("It is not an ELF file: '%s'\n", ctx->orig_cmd);
+    if (!ok) {
+        goutf("Unable to read a header: '%s'\n", ctx->orig_cmd);
         return false;
     }
-    if (ehdr.common.version != 1 || ehdr.common.version2 != 1) {
-        goutf("%s '%s' version: %d:%ld\n", s, ctx->orig_cmd, ehdr.common.version, ehdr.common.version2);
+    if (h.magic != MEZ_MAGIC) { // the header is checked on a load of the application
+#if MOS_ELF
+        if (!is_elf_app(&h.elf, rb, ctx->orig_cmd)) {
+            return false;
+        }
+#else
+        goutf("It is not an application (MEZ): '%s'\n", ctx->orig_cmd);
         return false;
-    }
-    if (ehdr.common.arch_class != 1 || ehdr.common.endianness != 1) {
-        goutf("%s '%s' class: %d; endian: %d\n", s, ctx->orig_cmd, ehdr.common.arch_class, ehdr.common.endianness);
-        return false;
-    }
-    if (ehdr.common.machine != EM_ARM) {
-        goutf("%s '%s' machine type: %d; expected: %d\n", s, ctx->orig_cmd, ehdr.common.machine, EM_ARM);
-        return false;
-    }
-    if (ehdr.common.type != ET_REL || ehdr.sh_entry_size != sizeof(elf32_shdr)) {
-        goutf("%s '%s' type: %d; expected: %d (relocatable)\n", s, ctx->orig_cmd, ehdr.common.type, ET_REL);
-        return false;
-    }
-    if (ehdr.common.abi != 0) {
-        goutf("%s '%s' ABI type: %d; expected: %d\n", s, ctx->orig_cmd, ehdr.common.abi, 0);
-        return false;
-    }
-    if (ehdr.flags & EF_ARM_ABI_FLOAT_HARD) {
-        goutf("%s '%s' EF_ARM_ABI_FLOAT_HARD: %04lXh\n", s, ctx->orig_cmd, ehdr.flags);
-        return false;
+#endif
     }
     ctx->stage = VALID;
     if (ctx->next) {
@@ -215,40 +236,30 @@ bool run_new_app(cmd_ctx_t* ctx) {
     return false;
 }
 
-// Loader of applications.
-// The sections are not loaded recursively: an address is assigned to the section on the first link to it (or to one
-// of the functions below), and the section is placed to the end of the list. So the list grows, while it is processed.
-// In case of flash is used, only one section is kept in RAM, till it is written to the temporary file.
 static const char* const app_fns[] = { "__required_m_api_verion", "_init", "main", "_fini", "signal" }; // bootb[]
 #define APP_FNS_COUNT (sizeof(app_fns) / sizeof(app_fns[0]))
 #define APP_FN_MAIN 2
 #define RELS_COUNT 32
 
 typedef struct {
-    FIL f; // .elf file
+    FIL f; // file of the application
+    list_t* /*sect_entry_t*/ sections;
+#if MOS_ELF
     FIL* ftmp; // image of the flash, 0 - only RAM is used
     size_t flash_base; // address of the image
     size_t flash_end; // next free address in the image
-    list_t* /*sect_entry_t*/ sections;
     uint32_t sh_offset;
     uint32_t sh_num;
     uint32_t sym_offset;
     uint32_t sym_num;
     uint32_t str_offset;
     elf32_rel rels[RELS_COUNT];
+#endif
 } load_ctx_t;
 
 static bool load_bytes(load_ctx_t* c, uint32_t offset, void* p, UINT sz) {
     UINT br;
     return f_lseek(&c->f, offset) == FR_OK && f_read(&c->f, p, sz, &br) == FR_OK && br == sz;
-}
-
-static bool load_shdr(load_ctx_t* c, uint32_t sec_num, elf32_shdr* psh) {
-    if (sec_num < c->sh_num && load_bytes(c, c->sh_offset + sec_num * sizeof(elf32_shdr), psh, sizeof(elf32_shdr))) {
-        return true;
-    }
-    goutf("Unable to read section #%lu info\n", sec_num);
-    return false;
 }
 
 // extra - additional bytes for alignment
@@ -258,6 +269,183 @@ static void* load_malloc(uint32_t sz, uint32_t extra) {
         return 0;
     }
     return pvPortMalloc(sz ? sz + extra : 1);
+}
+
+static size_t next_app_flash(void) {
+    return (flash_addr + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
+}
+
+static bool is_app_flash_enough(uint32_t addr, uint32_t size) {
+    const uint32_t limit = XIP_BASE + flash_size - LAUNCHER_RESERVED_SIZE;
+    if (addr < limit && size <= limit - addr) {
+        return true;
+    }
+    gouta("Not enough flash\n");
+    return false;
+}
+
+static void show_flash_range(uint32_t base, uint32_t end) {
+    goutf("Going to flash: [%Xh]-[%Xh] %dK\n", base, end, 1 + ((end - base) >> 10));
+}
+
+static bool load_to_flash(uint8_t* buffer, uint32_t addr) {
+    goutf("Erase and write to flash, offset: %Xh\n", addr - XIP_BASE);
+    flash_block(buffer, addr - XIP_BASE);
+    if (memcmp((const void*)addr, buffer, FLASH_SECTOR_SIZE) == 0) {
+        return true;
+    }
+    gouta("Failed\n");
+    return false;
+}
+
+static bool add_section(list_t* sections, char* del_addr, uint32_t prg_addr, uint32_t num, uint32_t size) {
+    sect_entry_t* se = (sect_entry_t*)pvPortMalloc(sizeof(sect_entry_t));
+    if (!se) {
+        vPortFree(del_addr);
+        return false;
+    }
+    se->del_addr = del_addr;
+    se->prg_addr = (char*)prg_addr;
+    se->sec_num = num;
+    se->size = size;
+    list_push_back(sections, se);
+    return true;
+}
+
+// memory for text (num = 0) or ram (num = 1), returns address of it, 0 - in case of error
+static uint32_t alloc_mez_segment(load_ctx_t* c, uint32_t num, uint32_t size, uint32_t align) {
+    const uint32_t mask = (1u << align) - 1;
+    char* p = (char*)load_malloc(size, mask >= portBYTE_ALIGNMENT ? mask : 0);
+    const uint32_t addr = ((uint32_t)p + mask) & ~mask;
+    return p && add_section(c->sections, p, addr, num, size) ? addr : 0;
+}
+
+// Loader of .mez applications, see mez.h
+static bool load_mez(load_ctx_t* c, bootb_ctx_t* bootb_ctx, bool use_flash) {
+    mez_header_t h;
+    uint32_t rest = f_size(&c->f) - sizeof(h);
+    bool ok = load_bytes(c, 0, &h, sizeof(h)) && h.text_align <= 12 && h.ram_align <= 12 && !h.reserved && h.text_size;
+    const uint32_t sizes[] = { h.rels_size, h.text_size, h.data_size };
+    for (uint32_t i = 0; ok && i < 3; ++i) {
+        ok = sizes[i] <= rest;
+        rest -= sizes[i];
+    }
+    ok = ok && !rest && h.bss_size < configTOTAL_HEAP_SIZE && h.fns[APP_FN_MAIN];
+    for (uint32_t i = 0; ok && i < MEZ_FNS_COUNT; ++i) {
+        ok = h.fns[i] < h.text_size && (!h.fns[i] || (h.fns[i] & 1));
+    }
+    if (!ok) {
+        gouta("Wrong MEZ header\n");
+        return false;
+    }
+    if (h.cpu && h.cpu != 11 && h.cpu != 12) { // v6-M, v6S-M
+        goutf("Unsupported CPU architecture: %d, the application is not for Cortex-M0+\n", h.cpu);
+        return false;
+    }
+    if (!use_flash) {
+        HeapStats_t stat;
+        vPortGetHeapStats(&stat);
+        if ((stat.xAvailableHeapSpaceInBytes >> 1) < h.text_size + h.data_size + h.bss_size ||
+            stat.xSizeOfLargestFreeBlockInBytes < h.text_size + (1u << h.text_align) + 64
+        ) {
+            use_flash = true;
+            gouta("Attempt to use flash (by size)\n");
+        }
+    }
+    uint32_t base[2] = { 0, 0 }; // text, ram
+    if (use_flash) {
+        base[0] = next_app_flash();
+        if (!is_app_flash_enough(base[0], h.text_size) || !add_section(c->sections, 0, base[0], 0, h.text_size)) {
+            return false;
+        }
+        show_flash_range(base[0], base[0] + h.text_size);
+    } else {
+        base[0] = alloc_mez_segment(c, 0, h.text_size, h.text_align);
+    }
+    const uint32_t ram_size = h.data_size + h.bss_size;
+    if (ram_size) {
+        base[1] = alloc_mez_segment(c, 1, ram_size, h.ram_align);
+    }
+    if (!base[0] || (ram_size && !base[1])) {
+        return false;
+    }
+    uint8_t* const rels = (uint8_t*)load_malloc(h.rels_size, 0);
+    uint8_t* const buffer = use_flash ? (uint8_t*)load_malloc(FLASH_SECTOR_SIZE, 0) : 0;
+    ok = rels && (buffer || !use_flash) && load_bytes(c, sizeof(h), rels, h.rels_size);
+    const uint8_t* rel = rels;
+    const uint8_t* const rels_end = rels + h.rels_size;
+    const uint32_t image_size = h.text_size + h.data_size;
+    uint32_t pos = 0; // of the next word to be changed
+    uint32_t target = 0; // address to be added to it
+    bool has_rel = false;
+    for (uint32_t off = 0; ok && off < image_size; ) {
+        uint8_t* p = (uint8_t*)base[0];
+        uint32_t n = h.text_size;
+        if (off >= h.text_size) {
+            p = (uint8_t*)base[1];
+            n = h.data_size;
+        } else if (use_flash) {
+            p = buffer;
+            n = h.text_size - off;
+            if (n > FLASH_SECTOR_SIZE) n = FLASH_SECTOR_SIZE;
+            memset(buffer, 0xFF, FLASH_SECTOR_SIZE);
+        }
+        ok = load_bytes(c, sizeof(h) + h.rels_size + off, p, n);
+        while (ok) {
+            if (!has_rel) {
+                if (rel == rels_end) break;
+                uint32_t v = 0;
+                for (uint32_t shift = 0; rel < rels_end; shift += 7) {
+                    const uint8_t b = *rel++;
+                    v |= (uint32_t)(b & 0x7F) << shift;
+                    if (!(b & 0x80) || shift >= 28) break;
+                }
+                pos += v >> 1;
+                target = base[v & 1];
+                has_rel = true;
+            }
+            if (pos >= off + n) break; // it is not for this part
+            ok = target && pos >= off && pos + 4 <= off + n;
+            if (ok) {
+                uint32_t v; // it may be not aligned
+                memcpy(&v, p + pos - off, 4);
+                v += target;
+                memcpy(p + pos - off, &v, 4);
+                has_rel = false;
+            }
+        }
+        if (ok && p == buffer) {
+            ok = load_to_flash(buffer, base[0] + off);
+        }
+        off += n;
+    }
+    ok = ok && !has_rel && rel == rels_end;
+    vPortFree(buffer);
+    vPortFree(rels);
+    if (!ok) {
+        gouta("Unable to load MEZ image\n");
+        return false;
+    }
+    if (ram_size) {
+        memset((void*)(base[1] + h.data_size), 0, h.bss_size);
+    }
+    for (uint32_t i = 0; i < MEZ_FNS_COUNT; ++i) {
+        bootb_ctx->bootb[i] = (bootb_ptr_t)(h.fns[i] ? base[0] + h.fns[i] : 0);
+    }
+    return true;
+}
+
+#if MOS_ELF
+// Loader of .elf applications.
+// The sections are not loaded recursively: an address is assigned to the section on the first link to it (or to one
+// of the functions below), and the section is placed to the end of the list. So the list grows, while it is processed.
+// In case of flash is used, only one section is kept in RAM, till it is written to the temporary file.
+static bool load_shdr(load_ctx_t* c, uint32_t sec_num, elf32_shdr* psh) {
+    if (sec_num < c->sh_num && load_bytes(c, c->sh_offset + sec_num * sizeof(elf32_shdr), psh, sizeof(elf32_shdr))) {
+        return true;
+    }
+    goutf("Unable to read section #%lu info\n", sec_num);
+    return false;
 }
 
 // Address of the section in the loaded application, 0 - in case of error
@@ -281,9 +469,7 @@ static uint32_t sec_prg_addr(load_ctx_t* c, uint32_t sec_num) {
     uint32_t prg_addr;
     if (c->ftmp && !(sh.sh_flags & SHF_WRITE)) {
         prg_addr = (c->flash_end + mask) & ~mask;
-        const uint32_t limit = XIP_BASE + flash_size - LAUNCHER_RESERVED_SIZE;
-        if (prg_addr >= limit || sh.sh_size > limit - prg_addr) {
-            gouta("Not enough flash\n");
+        if (!is_app_flash_enough(prg_addr, sh.sh_size)) {
             return 0;
         }
         c->flash_end = prg_addr + sh.sh_size;
@@ -294,16 +480,9 @@ static uint32_t sec_prg_addr(load_ctx_t* c, uint32_t sec_num) {
         }
         prg_addr = ((uint32_t)del_addr + mask) & ~mask;
     }
-    sect_entry_t* se = (sect_entry_t*)pvPortMalloc(sizeof(sect_entry_t));
-    if (!se) {
-        vPortFree(del_addr);
+    if (!add_section(c->sections, del_addr, prg_addr, sec_num, sh.sh_size)) {
         return 0;
     }
-    se->del_addr = del_addr;
-    se->prg_addr = (char*)prg_addr;
-    se->sec_num = sec_num;
-    se->size = sh.sh_size;
-    list_push_back(c->sections, se);
     #if DEBUG_APP_LOAD
     goutf("Section #%d (%d bytes) -> %ph\n", sec_num, sh.sh_size, prg_addr);
     #endif
@@ -528,20 +707,13 @@ static bool flash_image(load_ctx_t* c) {
     if (c->flash_end == c->flash_base) {
         return true;
     }
-    goutf("Going to flash: [%Xh]-[%Xh] %dK\n", c->flash_base, c->flash_end, 1 + ((c->flash_end - c->flash_base) >> 10));
+    show_flash_range(c->flash_base, c->flash_end);
     uint8_t* buffer = (uint8_t*)load_malloc(FLASH_SECTOR_SIZE, 0);
     bool ok = buffer && f_lseek(c->ftmp, 0) == FR_OK;
     for (size_t addr = c->flash_base; ok && addr < c->flash_end; addr += FLASH_SECTOR_SIZE) {
         UINT br;
         ok = f_read(c->ftmp, buffer, FLASH_SECTOR_SIZE, &br) == FR_OK && br;
-        if (ok) {
-            goutf("Erase and write to flash, offset: %Xh\n", addr - XIP_BASE);
-            flash_block(buffer, addr - XIP_BASE);
-            ok = memcmp((const void*)addr, buffer, br) == 0;
-        }
-        if (!ok) {
-            gouta("Failed\n");
-        }
+        ok = ok && load_to_flash(buffer, addr);
     }
     vPortFree(buffer);
     return ok;
@@ -558,9 +730,23 @@ static bool open_flash_image(load_ctx_t* c) {
         c->ftmp = 0;
     }
     vPortFree(flash_me_file);
-    c->flash_base = c->flash_end = (flash_addr + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
+    c->flash_base = c->flash_end = next_app_flash();
     return ok;
 }
+
+static bool load_elf(load_ctx_t* c, bootb_ctx_t* bootb_ctx, bool use_flash) {
+    if (!use_flash && (xPortGetFreeHeapSize() >> 1) < f_size(&c->f)) {
+        use_flash = true;
+        gouta("Attempt to use flash (by size)\n");
+    }
+    const bool ok = (!use_flash || open_flash_image(c)) && load_sections(c, bootb_ctx) && (!c->ftmp || flash_image(c));
+    if (c->ftmp) {
+        f_close(c->ftmp);
+        vPortFree(c->ftmp);
+    }
+    return ok;
+}
+#endif
 
 bool load_app(cmd_ctx_t* ctx) {
     if (!ctx->orig_cmd) {
@@ -586,18 +772,16 @@ bool load_app(cmd_ctx_t* ctx) {
         goutf("Unable to open file: '%s'\n", ctx->orig_cmd);
         goto e;
     }
-    bool try_to_use_flash = ctx->forse_flash;
-    if (try_to_use_flash) {
+    if (ctx->forse_flash) {
         gouta("Attempt to use flash (Alt+Enter)\n");
-    } else if ((xPortGetFreeHeapSize() >> 1) < f_size(&c->f)) {
-        try_to_use_flash = true;
-        gouta("Attempt to use flash (by size)\n");
     }
-    ok = (!try_to_use_flash || open_flash_image(c)) && load_sections(c, bootb_ctx) && (!c->ftmp || flash_image(c));
-    if (c->ftmp) {
-        f_close(c->ftmp);
-        vPortFree(c->ftmp);
-    }
+#if MOS_ELF
+    uint32_t magic;
+    if (load_bytes(c, 0, &magic, sizeof(magic)) && magic == ELF_MAGIC) {
+        ok = load_elf(c, bootb_ctx, ctx->forse_flash);
+    } else
+#endif
+    ok = load_mez(c, bootb_ctx, ctx->forse_flash);
     f_close(&c->f);
 e:
     vPortFree(c);

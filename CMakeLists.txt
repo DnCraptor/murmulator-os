@@ -22,7 +22,7 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_VERSION "0.3.14")
+set(MOS_VERSION "0.4.0")
 
 # Target board, the names are the same as in pico-launcher:
 #  m1p1 - Murmulator 1.x
@@ -30,6 +30,7 @@ set(MOS_VERSION "0.3.14")
 #  PCp1 - Olimex RP2040-PICO-PC
 set(MOS_BOARD "m1p1" CACHE STRING "Target board: m1p1, m2p1 or PCp1")
 option(I2S "I2S sound (PWM otherwise)" ON)
+option(MOS_ELF "Support of applications in .elf format (only .mez otherwise)" ON)
 
 if(NOT MOS_BOARD MATCHES "^(m1p1|m2p1|PCp1)$")
     message(FATAL_ERROR "Unknown MOS_BOARD: ${MOS_BOARD}")
@@ -179,6 +180,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
         MIN_API_VERSION=14
         MOS_VERSION_STR="${MOS_VERSION}"
         DEFAULT_VIDEO_DRIVER=${DEFAULT_VIDEO_DRIVER}
+        MOS_ELF=$<BOOL:${MOS_ELF}>
 
         TESTS=0
 )
