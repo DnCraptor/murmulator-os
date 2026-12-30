@@ -22,9 +22,29 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_VERSION "0.3.6-i2s")
+set(MOS_VERSION "0.3.7")
 
-SET(BUILD_NAME "${PROJECT_NAME}-${MOS_VERSION}")
+# Target board, the names are the same as in pico-launcher:
+#  m1p1 - Murmulator 1.x
+#  m2p1 - Murmulator 2.0 with RP2040
+#  PCp1 - Olimex RP2040-PICO-PC
+set(MOS_BOARD "m1p1" CACHE STRING "Target board: m1p1, m2p1 or PCp1")
+option(I2S "I2S sound (PWM otherwise)" ON)
+
+if(NOT MOS_BOARD MATCHES "^(m1p1|m2p1|PCp1)$")
+    message(FATAL_ERROR "Unknown MOS_BOARD: ${MOS_BOARD}")
+endif()
+if(I2S AND NOT MOS_BOARD STREQUAL "PCp1") # there is no DAC on PICO-PC
+    set(MOS_VERSION "${MOS_VERSION}-i2s")
+    set(I2S_SOUND ON)
+endif()
+
+# the prefix "murmulator-os-" is used by `mc` to detect an update of M-OS
+if(MOS_BOARD STREQUAL "m1p1")
+    SET(BUILD_NAME "${PROJECT_NAME}-${MOS_VERSION}")
+else()
+    SET(BUILD_NAME "${PROJECT_NAME}-${MOS_BOARD}-${MOS_VERSION}")
+endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -130,6 +150,14 @@ target_compile_options(${PROJECT_NAME} PUBLIC
 )
 endif ()
 
+#set(DEFAULT_VIDEO_DRIVER SOFTTV_DRV)
+#set(DEFAULT_VIDEO_DRIVER RGB_DRV)
+if(MOS_BOARD STREQUAL "PCp1")
+    set(DEFAULT_VIDEO_DRIVER HDMI_DRV)
+elseif(NOT DEFAULT_VIDEO_DRIVER)
+    set(DEFAULT_VIDEO_DRIVER VGA_DRV)
+endif()
+
 target_compile_definitions(${PROJECT_NAME} PRIVATE
         OVERCLOCKING=378
         PICO_FLASH_SIZE_BYTES=16777216
@@ -137,11 +165,34 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
         # do not touch last 512 bytes in RAM on launch app, say, no more RAM
         RESERVED_RAM=512
 
+        # PSRAM_MUTEX=1
+        PSRAM_SPINLOCK=1
+        PSRAM_ASYNC=1
+
+        #BOOT_DEBUG_ACC=0
+        #DEBUG_HEAP_SIZE=256
+        #DEBUG_VGA=1
+        #DEBUG_APP_LOAD=1
+        #CFG_TUSB_DEBUG=3
+
+        M_API_VERSION=26
+        MIN_API_VERSION=14
+        MOS_VERSION_STR="${MOS_VERSION}"
+        DEFAULT_VIDEO_DRIVER=${DEFAULT_VIDEO_DRIVER}
+
+        TESTS=0
+)
+
+if(MOS_BOARD STREQUAL "m1p1")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
         # VGA 8 pins starts from pin:
         VGA_BASE_PIN=6
 
         # HDMI 8 pins starts from pin:
         HDMI_BASE_PIN=6
+
+        # TV (RGB) 8 pins starts from pin:
+        TV_BASE_PIN=6
 
         # TFT
         TFT_CS_PIN=6
@@ -167,10 +218,6 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
         NES_GPIO_LAT=15
 
         PSRAM
-        # PSRAM_MUTEX=1
-        PSRAM_SPINLOCK=1
-        PSRAM_ASYNC=1
-
         PSRAM_PIN_CS=18
         PSRAM_PIN_SCK=19
         PSRAM_PIN_MOSI=20
@@ -178,29 +225,89 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 
         WAV_IN_PIO=22
 
-        I2S_SOUND
-
+        # I2S: PWM_PIN0 - DATA, PWM_PIN1 - BCLK, PWM_PIN1+1 - LRCLK
         PWM_PIN0=26
         PWM_PIN1=27
         BEEPER_PIN=28
+    )
+elseif(MOS_BOARD STREQUAL "m2p1")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+        VGA_BASE_PIN=12
+        HDMI_BASE_PIN=12
+        TV_BASE_PIN=12
 
-        #BOOT_DEBUG_ACC=0
-        #DEBUG_HEAP_SIZE=256
-        #DEBUG_VGA=1
-        #DEBUG_APP_LOAD=1
-        #CFG_TUSB_DEBUG=3
+        # TFT
+        TFT_CS_PIN=12
+        TFT_RST_PIN=14
+        TFT_LED_PIN=15
+        TFT_DC_PIN=16
+        TFT_DATA_PIN=18
+        TFT_CLK_PIN=19
 
-        M_API_VERSION=26
-        MIN_API_VERSION=14
-        MOS_VERSION_STR="${MOS_VERSION}"
-        #DEFAULT_VIDEO_DRIVER=SOFTTV_DRV
-        DEFAULT_VIDEO_DRIVER=VGA_DRV
-        #DEFAULT_VIDEO_DRIVER=HDMI_DRV
-        #DEFAULT_VIDEO_DRIVER=RGB_DRV
+        # SDCARD
+        SDCARD_PIN_SPI0_SCK=6
+        SDCARD_PIN_SPI0_MOSI=7
+        SDCARD_PIN_SPI0_MISO=4
+        SDCARD_PIN_SPI0_CS=5
 
-        TESTS=0
-)
+        # PS2 keyboard
+        KBD_CLOCK_PIN=2
+        KBD_DATA_PIN=3
 
+        # NES Gamepad
+        NES_GPIO_CLK=20
+        NES_GPIO_DATA=26
+        NES_GPIO_LAT=21
+
+        WAV_IN_PIO=22
+    )
+    if(I2S_SOUND)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE
+            # DATA - 9, BCLK - 10, LRCLK - 11
+            PWM_PIN0=9
+            PWM_PIN1=10
+            BEEPER_PIN=11
+        )
+    else()
+        target_compile_definitions(${PROJECT_NAME} PRIVATE
+            PWM_PIN0=10
+            PWM_PIN1=11
+            BEEPER_PIN=9
+        )
+    endif()
+else() # PCp1
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+        PICO_PC=1
+        HDMI_ONLY=1
+
+        VGA_BASE_PIN=12
+        HDMI_BASE_PIN=12
+        TV_BASE_PIN=12
+
+        # SDCARD
+        SDCARD_PIN_SPI0_SCK=6
+        SDCARD_PIN_SPI0_MOSI=7
+        SDCARD_PIN_SPI0_MISO=4
+        SDCARD_PIN_SPI0_CS=22
+
+        # External PS2 keyboard (USB keyboards are not supported yet)
+        KBD_CLOCK_PIN=0
+        KBD_DATA_PIN=1
+
+        # NES Gamepad on UEXT1
+        NES_GPIO_CLK=5
+        NES_GPIO_DATA=20
+        NES_GPIO_LAT=9
+
+        PWM_PIN0=27
+        PWM_PIN1=28
+        BEEPER_PIN=26
+    )
+endif()
+
+if(I2S_SOUND)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE I2S_SOUND)
+endif()
 
 pico_define_boot_stage2(slower_boot2 ${PICO_DEFAULT_BOOT_STAGE2_FILE})
 math(EXPR CUSTOM_XIP_BASE "1024 * (${FLASH_SIZE} - ${OS_FLASH_SIZE}) + 0x10000000")
@@ -234,7 +341,12 @@ ELSE ()
     target_link_libraries(${PROJECT_NAME} PRIVATE tv)
    # target_compile_definitions(${PROJECT_NAME} PRIVATE SOFTTV)
    # target_link_libraries(${PROJECT_NAME} PRIVATE tv-software)
-    SET(BUILD_NAME "${BUILD_NAME}-VGA-HDMI-RGB")
+    IF (MOS_BOARD STREQUAL "PCp1")
+        # VGA and RGB drivers are linked there as a part of M-OS API only
+        SET(BUILD_NAME "${BUILD_NAME}-HDMI")
+    ELSE ()
+        SET(BUILD_NAME "${BUILD_NAME}-VGA-HDMI-RGB")
+    ENDIF ()
 ENDIF ()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")

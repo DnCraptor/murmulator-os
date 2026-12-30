@@ -15,20 +15,6 @@ typedef int (*boota_ptr_t)( void *argv );
 
 volatile bool reboot_is_requested = false;
 
-typedef struct {
-    // 32 byte header
-    uint32_t magicStart0;
-    uint32_t magicStart1;
-    uint32_t flags;
-    uint32_t targetAddr;
-    uint32_t payloadSize;
-    uint32_t blockNo;
-    uint32_t numBlocks;
-    uint32_t fileSize; // or familyID;
-    uint8_t data[476];
-    uint32_t magicEnd;
-} UF2_Block_t;
-
 uint32_t flash_size;
 
 static void debug_sections(sect_entry_t* sect_entries) {
@@ -37,32 +23,6 @@ static void debug_sections(sect_entry_t* sect_entries) {
             goutf("sec #%d: [%p][%p] %d\n", i, sect_entries[i].del_addr, sect_entries[i].prg_addr, sect_entries[i].sec_num);
         }
     }
-}
-
-inline static uint32_t read_flash_block(FIL * f, uint8_t * buffer, uint32_t expected_flash_target_offset, UF2_Block_t* puf2, size_t* psz) {
-    *psz = 0;
-    UINT bytes_read = 0;
-    uint32_t data_sector_index = 0;
-    for(; data_sector_index < FLASH_SECTOR_SIZE; data_sector_index += 256) {
-        //fgoutf(get_stdout(), "Read block: %ph; ", f_tell(f));
-        f_read(f, puf2, sizeof(UF2_Block_t), &bytes_read);
-        *psz += bytes_read;
-        //fgoutf(get_stdout(), "(%d bytes) ", bytes_read);
-        if (!bytes_read) {
-            break;
-        }
-        if (expected_flash_target_offset != puf2->targetAddr - XIP_BASE) {
-            f_lseek(f, f_tell(f) - sizeof(UF2_Block_t)); // we will reread this block, it doesnt belong to this continues block
-            expected_flash_target_offset = puf2->targetAddr - XIP_BASE;
-            *psz -= bytes_read;
-            //fgoutf(get_stdout(), "Flash target offset: %ph\n", expected_flash_target_offset);
-            break;
-        }
-        //fgoutf(get_stdout(), "Flash target offset: %ph\n", expected_flash_target_offset);
-        memcpy(buffer + data_sector_index, puf2->data, 256);
-        expected_flash_target_offset += 256;
-    }
-    return expected_flash_target_offset;
 }
 
 // TODO: remove on exit from app (ctx_cleanup?)
@@ -76,6 +36,32 @@ typedef struct to_flash_rec {
 
 size_t free_app_flash(void) {
     return flash_size - (OS_FLASH_SIZE << 10) - (flash_addr - XIP_BASE);
+}
+
+// It should be placed in RAM: os_update overwrites the flash of M-OS itself by flash_block()
+static bool __not_in_flash_func(is_flash_eq)(const uint8_t* buffer, size_t flash_target_offset) {
+    const uint8_t* e = (const uint8_t*)(XIP_BASE + flash_target_offset);
+    for (uint32_t i = 0; i < FLASH_SECTOR_SIZE; ++i) {
+        if (e[i] != buffer[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool __not_in_flash_func(flash_sector)(const uint8_t* buffer, size_t flash_target_offset) {
+    if (is_flash_eq(buffer, flash_target_offset)) { // the block is already eq.s to flash state
+        return true;
+    }
+    gpio_put(PICO_DEFAULT_LED_PIN, true);
+    multicore_lockout_start_blocking();
+    const uint32_t ints = save_and_disable_interrupts();
+    flash_range_erase(flash_target_offset, FLASH_SECTOR_SIZE);
+    flash_range_program(flash_target_offset, buffer, FLASH_SECTOR_SIZE);
+    restore_interrupts(ints);
+    multicore_lockout_end_blocking();
+    gpio_put(PICO_DEFAULT_LED_PIN, false);
+    return is_flash_eq(buffer, flash_target_offset);
 }
 
 void __not_in_flash_func(flash_block)(uint8_t* buffer, size_t flash_target_offset) {
@@ -100,106 +86,17 @@ void __not_in_flash_func(flash_block)(uint8_t* buffer, size_t flash_target_offse
     rec->size = FLASH_SECTOR_SIZE;
     flash_addr = flash_target_offset + FLASH_SECTOR_SIZE + XIP_BASE;
     list_push_back(flash_list, rec);
-    uint8_t *e = (uint8_t*)(XIP_BASE + flash_target_offset);
-    for (uint32_t i = 0; i < FLASH_SECTOR_SIZE; ++i) {
-        if (e[i] != buffer[i]) {
-            e = 0;
-            break;
-        }
-    }
-    if (e) { // the block is already eq.s to flash state
-        return;
-    }
-    gpio_put(PICO_DEFAULT_LED_PIN, true);
-    multicore_lockout_start_blocking();
-    const uint32_t ints = save_and_disable_interrupts();
-    flash_range_erase(flash_target_offset, FLASH_SECTOR_SIZE);
-    flash_range_program(flash_target_offset, buffer, FLASH_SECTOR_SIZE);
-    restore_interrupts(ints);
-    multicore_lockout_end_blocking();
-    gpio_put(PICO_DEFAULT_LED_PIN, false);
+    flash_sector(buffer, flash_target_offset);
+}
+
+void reset_flash_blocks(void) {
+    if (flash_list) list_cleanup(flash_list);
 }
 
 void link_firmware(FIL* pf, const char* pathname) {
     f_open(pf, FIRMWARE_MARKER_FN, FA_CREATE_ALWAYS | FA_CREATE_NEW | FA_WRITE);
     fgoutf(pf, "%s\n", pathname);
     f_close(pf);
-}
-
-bool __not_in_flash_func(load_firmware_sram)(char* pathname) {
-    FILINFO* pfi = (FILINFO*)pvPortMalloc(sizeof(FILINFO));
-    FIL* pf = (FIL*)pvPortMalloc(sizeof(FIL));
-    if (FR_OK != f_stat(pathname, pfi) || FR_OK != f_open(pf, pathname, FA_READ)) {
-        vPortFree(pf);
-        vPortFree(pfi);
-        return false;
-    }
-    if (flash_list) list_cleanup(flash_list);
-    uint32_t expected_to_write_size = pfi->fsize >> 1;
-    vPortFree(pfi);
-    UF2_Block_t* uf2 = (UF2_Block_t*)pvPortMalloc(sizeof(UF2_Block_t));
-    char* alloc = (char*)pvPortCalloc(1, FLASH_SECTOR_SIZE + 511);
-    char* buffer = (char*)((uint32_t)(alloc + 511) & 0xFFFFFE00); // align 512
-
-    uint32_t flash_target_offset = 0;
-    bool boot_replaced = false;
-    uint32_t already_written = 0;
-    while(true) {
-        size_t sz = 0;
-        uint32_t next_flash_target_offset = read_flash_block(pf, buffer, flash_target_offset, uf2, &sz);
-        if (next_flash_target_offset == flash_target_offset) {
-            break;
-        }
-        if (sz == 0) { // replace target
-            flash_target_offset = next_flash_target_offset; 
-            fgoutf(get_stdout(), "Replace targe offset: %ph\n", flash_target_offset);
-            continue;
-        }
-        //подмена загрузчика boot2 прошивки на записанный ранее
-        if (flash_target_offset == 0) {
-            boot_replaced = true;
-            memcpy(buffer, (uint8_t *)XIP_BASE, 256);
-            fgoutf(get_stdout(), "Replace loader @ offset 0\n");
-        }
-        already_written += FLASH_SECTOR_SIZE;
-        uint32_t pcts = already_written * 100 / expected_to_write_size;
-        if (pcts > 100) pcts = 100;
-        if (flash_target_offset == 0xFFFF00) {
-            fgoutf(get_stdout(), "Unexpected offset: %ph (%d%%). Breaking the process...\n", flash_target_offset, pcts);
-            break;
-        }
-        fgoutf(get_stdout(), "Erase and write to flash, offset: %ph (%d%%)\n", flash_target_offset, pcts);
-        flash_block(buffer, flash_target_offset);
-        flash_target_offset = next_flash_target_offset;
-    }
-    vPortFree(alloc);
-    f_close(pf);
-    if (boot_replaced) {
-        goutf("Write FIRMWARE MARKER '%s' to '%s'\n", pathname, FIRMWARE_MARKER_FN);
-        link_firmware(pf, pathname);
-        goutf("Reboot is required!\n");
-        reboot_is_requested = true;
-        while(true) ;
-    }
-    vPortFree(pf);
-    vPortFree(uf2);
-    return !boot_replaced;
-}
-
-bool load_firmware(char* pathname) {
-    if (flash_list) delete_list(flash_list);
-    FILINFO* pfileinfo = pvPortMalloc(sizeof(FILINFO));
-    f_stat(pathname, pfileinfo);
-    size_t sz = (size_t)((pfileinfo->fsize >> 1) & 0xFFFFFFFF);
-    size_t max = (flash_size - (128l << 10));
-    if (max < sz) { // TODO: free, ...
-        goutf("ERROR: Firmware too large: %dK (%dK max) Canceled!\n", (sz >> 10), (max >> 10));
-        vPortFree(pfileinfo);
-        return false;
-    }
-    vPortFree(pfileinfo);
-    goutf("Loading firmware: '%s'\n", pathname);
-    return load_firmware_sram(pathname);
 }
 
 void vAppTask(void *pv) {

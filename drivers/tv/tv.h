@@ -5,7 +5,9 @@
 #define PIO_VIDEO pio0
 #define PIO_VIDEO_ADDR pio0
 
+#ifndef TV_BASE_PIN
 #define TV_BASE_PIN (6)
+#endif
 
 #define TEXTMODE_COLS 53
 #define TEXTMODE_ROWS 30

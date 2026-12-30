@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.3.5<br/>
+Murmulator OS v.0.3.7<br/>
 <br/>
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -20,6 +20,14 @@ Let use translate from russian on https://murmulator.ru/types site, for case you
 # Current state
 RP2040 core 0: starts FreeRTOS (based on https://github.com/FreeRTOS/FreeRTOS-Community-Supported-Demos/tree/3d475bddf7ac8af425da67cdaa2485e90a57a881/CORTEX_M0%2B_RP2040) <br/>
 RP2040 core 1: starts VGA/HDMI/TV(RGB) driver (based on Murmulator comunity version last used before in https://github.com/xrip/pico-launcher)
+<br/>
+# Boards
+Target board is selected by `-DMOS_BOARD=...` option of cmake, the names are the same as in https://github.com/DnCraptor/pico-launcher <br/>
+ - m1p1 (default) - Murmulator 1.x<br/>
+ - m2p1 - Murmulator 2.0 with RP2040, no PSRAM support. It is not tested on hardware yet<br/>
+ - PCp1 - Olimex RP2040-PICO-PC, HDMI and PWM sound only. External PS/2 keyboard (CLK - GP0, DATA - GP1) or NES gamepad (CLK - GP5, DATA - GP20, LATCH - GP9) is required, since USB keyboards are not supported. It is not tested on hardware yet<br/>
+<br/>
+Sound: `-DI2S=ON` (default) - I2S DAC, `-DI2S=OFF` - PWM.<br/>
 <br/>
 # MOS build hints:
  - use SDK 1.5.1 https://github.com/raspberrypi/pico-setup-windows/releases<br/>
@@ -68,6 +76,9 @@ M-OS is installed as bootable application for RP2040 on Rasperry Pi Pico FLASH R
 Addresses map (16MB flash):<br/>
 10000000..10001000h - .boot2       - contains 4k startup block<br/>
 10001000..10FE0000h - 4063 M-OS managed 4k pages, that may be provided to or shared with application level<br/>
+  incl. pages, reserved while a pico-launcher compatible firmware is installed:<br/>
+  10FBF000..10FC0000h - the original first sector of the firmware<br/>
+  10FC0000..10FC1000h - description of M-OS as the owner of the boot<br/>
 10FE0000..10FFF000h - .text        - contains 124k of M-OS core<br/>
 10FFF000..11000000h - .sys_table   - contains 4k table of pointers to functions, M-OS provides for application level<br/> 
 (memmap.ld to be provided)<br/>
@@ -153,3 +164,13 @@ Press [TAB] (DPAD [A]) and hold on the Murmulator reset or power-on, in case you
 Press DPAD [B] and hold on the Murmulator reset or power-on, in case you want to switch default output to third output.<br/>
 Press [HOME] and hold on the Murmulator reset or power-on, in case you want  start USB-drive mode prior starting M-OS.<br/>
 Press [ESC] and hold on the Murmulator reset or power-on, to boot (skip waiting for other key-cases).<br/>
+
+# pico-launcher compatibility
+Since v.0.3.7 M-OS is a boot owner for firmwares with embedded [pico-launcher](https://github.com/DnCraptor/pico-launcher) (pico-nes, pico-lynx, ...). When another .uf2 file is selected in the menu of such a firmware, it asks M-OS to flash it: the board is restarted, M-OS checks the file, writes it and starts the new firmware. M-OS itself stays installed.<br/>
+<br/>
+ - Flash the first firmware by M-OS v.0.3.7 or later (`[ENTER]` on the .uf2 file). A firmware, flashed by an older M-OS or before the update of M-OS, should be flashed once again.<br/>
+ - The firmware should leave the last 260 KB of the flash free. A bigger one (or a one without pico-launcher) is started in the old way, and it is not able to flash the others by M-OS.<br/>
+ - The file is checked before the flash is changed. In case it is damaged, is not for RP2040, or occupies the flash of M-OS, the previous firmware is started again.<br/>
+ - If writing is interrupted, M-OS is started instead of the incomplete firmware. The only exception is a power loss at the moment when the very first sector is written: M-OS should be installed again (BOOTSEL) in this case.<br/>
+ - "Demo" .uf2 files (M-OS applications) may be started from M-OS only.<br/>
+ - The video output is the same as on the last flash from M-OS.<br/>

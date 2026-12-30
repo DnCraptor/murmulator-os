@@ -135,13 +135,17 @@ static uint64_t get_ser_diff_data(const uint16_t dataR, const uint16_t dataG, co
             bB ^= 0b11;
         }
         uint8_t d6;
+#ifdef PICO_PC
+        // Olimex RP2040-PICO-PC: TMDS0/1/2 are on GP14/18/16, so the pairs are B, R, G
+        d6 = (bG << 4) | (bR << 2) | (bB << 0);
+#else
         if (HDMI_PIN_RGB_notBGR) {
             d6 = (bR << 4) | (bG << 2) | (bB << 0);
         }
         else {
             d6 = (bB << 4) | (bG << 2) | (bR << 0);
         }
-
+#endif
 
         out64 |= d6;
     }

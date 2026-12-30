@@ -32,6 +32,7 @@ extern "C" {
 #include "overclock.h"
 #include "app.h"
 #include "sound.h"
+#include "launcher.h"
 }
 
 #include "nespad.h"
@@ -44,6 +45,9 @@ extern "C" FATFS* get_mount_fs() { // only one FS is supported for now
 }
 semaphore vga_start_semaphore;
 static int drv = DEFAULT_VIDEO_DRIVER;
+extern "C" int get_video_driver(void) {
+    return drv;
+}
 extern "C" volatile bool reboot_is_requested;
 
 void __time_critical_func(render_core)() {
@@ -103,6 +107,12 @@ static void __always_inline check_firmware() {
     if(f_open(&f, FIRMWARE_MARKER_FN, FA_READ) == FR_OK) {
         f_close(&f);
         f_unmount(SD);
+        if (launcher_firmware_ready()) {
+            // such a firmware accepts the owner only after reset by watchdog (see launcher.h)
+            launcher_pass_ownership();
+            watchdog_enable(1, true);
+            while(true) ;
+        }
         run_application();
     }
 }
@@ -376,6 +386,27 @@ void selectDRV2(void) {
             }
 }
 
+// the user is not able to select the driver, when the firmware asks to flash another one
+static void restore_saved_driver(void) {
+#ifndef HDMI_ONLY
+    const int saved = (int)launcher_saved_video_driver();
+    switch(saved) {
+        case VGA_DRV:
+        #ifdef HDMI
+        case HDMI_DRV:
+        #endif
+        #ifdef TV
+        case RGB_DRV:
+        #endif
+        #ifdef SOFTTV
+        case SOFTTV_DRV:
+        #endif
+            drv = saved;
+            break;
+    }
+#endif
+}
+
 static kbd_state_t* process_input_on_boot() {
     kbd_state_t* ks = get_kbd_state();
     for (int a = 0; a < 20; ++a) {
@@ -402,6 +433,7 @@ static kbd_state_t* process_input_on_boot() {
         } else if (sc == 0x47 /*HOME*/ && FR_OK == f_mount(&fs, SD, 1)) {
             usb_on_boot();
         }
+#ifndef HDMI_ONLY
         // DPAD A/TAB start with HDMI, if default is VGA, and vice versa
         if ((nespad_state & DPAD_A) || (sc == 0x0F) /*TAB*/) {
             selectDRV1();
@@ -412,15 +444,19 @@ static kbd_state_t* process_input_on_boot() {
             selectDRV2();
             break;
         }
+#endif
         sleep_ms(30);
         nespad_read();
     }
     return ks;
 }
 
-static char* mount_os() {
+static const char* mount_os(bool flash_request) {
     if (FR_OK != f_mount(&fs, SD, 1)) {
         return "SD Card not inserted or SD Card error!\nPls. insert it and reboot...\n";
+    }
+    if (flash_request) { // no MOS folder is required for it
+        return 0;
     }
     FILINFO fno;
     if (FR_OK != f_stat(ccmd, &fno)) {
@@ -429,7 +465,7 @@ static char* mount_os() {
     return 0;
 }
 
-static void init(void) {
+static void init(bool flash_request) {
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
 
@@ -454,13 +490,18 @@ static void init(void) {
     f_write(&f, vga_dbg_msg, strlen(vga_dbg_msg), &wr);
     f_close(&f);
 #endif
-    kbd_state_t* ks = process_input_on_boot();
+    kbd_state_t* ks = get_kbd_state();
+    if (flash_request) { // [ENTER] or [START] may be still pressed there, it is not for M-OS
+        restore_saved_driver();
+    } else {
+        process_input_on_boot();
+    }
     // send kbd reset only after initial process passed
     keyboard_send(0xFF);
 
-    char* err = mount_os();
+    const char* err = mount_os(flash_request);
     if (!err) {
-        check_firmware();
+        if (!flash_request) check_firmware();
     } else {
         startup_vga();
         graphics_set_mode(graphics_get_default_mode());
@@ -469,7 +510,7 @@ static void init(void) {
         init_psram();
         info(false);
         graphics_set_con_color(12, 0);
-        gouta(err);
+        gouta((char*)err);
         while (true) {
             nespad_read();
             int y = graphics_con_y();
@@ -483,6 +524,11 @@ static void init(void) {
     startup_vga();
     graphics_set_mode(graphics_get_default_mode());
     exception_set_exclusive_handler(HARDFAULT_EXCEPTION, hardfault_handler);
+    if (flash_request) {
+        show_logo(true);
+        graphics_set_con_pos(0, 1);
+        return;
+    }
    
     load_config_sys();
     init_psram();
@@ -493,10 +539,18 @@ static void init(void) {
 }
 
 int main() {
-    init();
-    info(true);
-
-    xTaskCreate(vCmdTask, "cmd", 1024/*x4=4096*/, NULL, configMAX_PRIORITIES - 1, NULL);
+    const launcher_request_t request = launcher_take_request();
+    if (request == LAUNCHER_RUN_FIRMWARE) {
+        run_application();
+    }
+    const bool flash_request = request == LAUNCHER_FLASH_UF2;
+    init(flash_request);
+    if (flash_request) {
+        xTaskCreate(vFlashRequestTask, "flash", 1024/*x4=4096*/, NULL, configMAX_PRIORITIES - 1, NULL);
+    } else {
+        info(true);
+        xTaskCreate(vCmdTask, "cmd", 1024/*x4=4096*/, NULL, configMAX_PRIORITIES - 1, NULL);
+    }
 
     setApplicationMallocFailedHookPtr(mallocFailedHandler);
     setApplicationStackOverflowHookPtr(overflowHook);

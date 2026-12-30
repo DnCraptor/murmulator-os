@@ -1,5 +1,21 @@
 #include "psram_spi.h"
 
+#ifndef PSRAM
+// No PSRAM on the board: the pins belong to other devices, only M-OS API is provided
+uint32_t init_psram() { return 0; }
+uint32_t psram_size() { return 0; }
+void psram_cleanup() {}
+void write8psram(uint32_t addr32, uint8_t v) {}
+void write16psram(uint32_t addr32, uint16_t v) {}
+void write32psram(uint32_t addr32, uint32_t v) {}
+uint8_t read8psram(uint32_t addr32) { return 0xFF; }
+uint16_t read16psram(uint32_t addr32) { return 0xFFFF; }
+uint32_t read32psram(uint32_t addr32) { return 0xFFFFFFFF; }
+void psram_id(uint8_t rx[8]) {
+    for (int i = 0; i < 8; ++i) rx[i] = 0xFF;
+}
+#else
+
 static psram_spi_inst_t psram_spi;
 
 #define ITE_PSRAM (1ul << 20)
@@ -199,3 +215,5 @@ const static uint8_t read_id_command[] = {
 void psram_id(uint8_t rx[8]) {
     pio_spi_write_read_dma_blocking(&psram_spi, read_id_command, sizeof(read_id_command), rx, 8);
 }
+
+#endif // PSRAM
