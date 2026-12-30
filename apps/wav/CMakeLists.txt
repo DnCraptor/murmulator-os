@@ -1,14 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 include(pico_sdk_import.cmake)
 
-option(FLASH_SIZE "Target Flash Size" 4096)
-
-if(NOT FLASH_SIZE)
-set(FLASH_SIZE 4096)
-endif ()
-
-
-project(murmulator-os-apps-wav C CXX ASM)
+project(wav C CXX ASM)
 pico_sdk_init()
 
 SET(BUILD_NAME "${PROJECT_NAME}")
@@ -17,12 +10,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
 set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/../../bin/${CMAKE_BUILD_TYPE}")
+set(COMPILED_DIR "${CMAKE_SOURCE_DIR}/../../apps/compiled")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
-
-set(FAMILY rp2040)
-set(BOARD pico_sdk)
 
 # INCLUDE FILES THAT SHOULD BE COMPILED:
 file(GLOB_RECURSE SRC "*.cpp" "*.c")
@@ -53,14 +44,11 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 
 #family_configure_device_example(${PROJECT_NAME} noos)
 # -fPIC -shared
-target_link_options(${PROJECT_NAME} PRIVATE -Xlinker --print-memory-usage)
-target_include_directories(${PROJECT_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../api
-)
+target_link_options(${PROJECT_NAME} PRIVATE -Xlinker --print-memory-usage -r)
 
 if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
 target_compile_options(${PROJECT_NAME} PUBLIC
+        -fno-jump-tables  # suppress __gnu_thumb1_case_uni symbol generation
         -Wno-error=suggest-attribute=format
         -Wno-error=cast-qual
         -Wno-error=unused-parameter
@@ -84,4 +72,8 @@ set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 pico_enable_stdio_usb(${PROJECT_NAME} 0)
 
-pico_add_extra_outputs(${PROJECT_NAME})
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rename
+        $<TARGET_FILE:${PROJECT_NAME}>
+        ${COMPILED_DIR}/${BUILD_NAME}
+)
