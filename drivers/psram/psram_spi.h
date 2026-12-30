@@ -298,6 +298,20 @@ psram_spi_inst_t psram_spi_init(PIO pio, int sm);
 
 void psram_spi_uninit(psram_spi_inst_t spi, bool fudge);
 
+/**
+ * @brief Fill the first 8 bytes of a command: number of bits to write, number of
+ * bits to read, code, 24-bit address and 16 bits of data.
+ *
+ * The buffer should be local: PSRAM is locked for the transfer only, so a static
+ * one can be changed by the other task before it.
+ */
+__force_inline static void psram_command(uint32_t* cmd, uint32_t write_bits, uint32_t read_bits, uint32_t code, uint32_t addr, uint32_t data) {
+    cmd[0] = write_bits | (read_bits << 8) | (code << 16) | ((addr << 8) & 0xFF000000);
+    cmd[1] = __builtin_bswap16(addr) | (data << 16);
+}
+
+// Asynchronous functions do not wait for the end of the transfer, so the buffer is static there:
+// they are for the only task
 static uint8_t write8_command[] = {
     40,         // 40 bits write
     0,          // 0 bits read
@@ -341,22 +355,12 @@ __force_inline static void psram_write8_async(psram_spi_inst_t* spi, uint32_t ad
  * @param val Value to write.
  */
 __force_inline static void psram_write8(psram_spi_inst_t* spi, uint32_t addr, uint8_t val) {
-    write8_command[3] = addr >> 16;
-    write8_command[4] = addr >> 8;
-    write8_command[5] = addr;
-    write8_command[6] = val;
-
-    pio_spi_write_dma_blocking(spi, write8_command, sizeof(write8_command));
+    uint32_t cmd[2];
+    psram_command(cmd, 40, 0, 0x02u, addr, val);
+    pio_spi_write_dma_blocking(spi, (const uint8_t*)cmd, 7);
 };
 
 
-static uint8_t read8_command[] = {
-    40,         // 40 bits write
-    8,          // 8 bits read
-    0x0bu,      // Fast read command
-    0, 0, 0,    // Address
-    0           // 8 delay cycles
-};
 /**
  * @brief Read 8 bits of data from a given address to the PSRAM SPI PIO,
  * driven by DMA without CPU involvement, blocking until the read is
@@ -370,23 +374,14 @@ static uint8_t read8_command[] = {
  * @return The data at the specified address.
  */
 __force_inline static uint8_t psram_read8(psram_spi_inst_t* spi, uint32_t addr) {
-    read8_command[3] = addr >> 16;
-    read8_command[4] = addr >> 8;
-    read8_command[5] = addr;
-
-    uint8_t val; 
-    pio_spi_write_read_dma_blocking(spi, read8_command, sizeof(read8_command), &val, 1);
+    uint32_t cmd[2];
+    uint8_t val;
+    psram_command(cmd, 40, 8, 0x0bu, addr, 0);
+    pio_spi_write_read_dma_blocking(spi, (const uint8_t*)cmd, 7, &val, 1);
     return val;
 };
 
 
-static uint8_t write16_command[] = {
-    48,         // 48 bits write
-    0,          // 0 bits read
-    0x02u,      // Write command
-    0, 0, 0,    // Address
-    0, 0        // 16 bits data
-};
 /**
  * @brief Write 16 bits of data to a given address to the PSRAM SPI PIO,
  * driven by DMA without CPU involvement, blocking until the write is
@@ -400,23 +395,12 @@ static uint8_t write16_command[] = {
  * @param val Value to write.
  */
 __force_inline static void psram_write16(psram_spi_inst_t* spi, uint32_t addr, uint16_t val) {
-    write16_command[3] = addr >> 16;
-    write16_command[4] = addr >> 8;
-    write16_command[5] = addr;
-    write16_command[6] = val;
-    write16_command[7] = val >> 8;
-
-    pio_spi_write_dma_blocking(spi, write16_command, sizeof(write16_command));
+    uint32_t cmd[2];
+    psram_command(cmd, 48, 0, 0x02u, addr, val);
+    pio_spi_write_dma_blocking(spi, (const uint8_t*)cmd, 8);
 };
 
 
-static uint8_t read16_command[] = {
-    40,         // 40 bits write
-    16,         // 16 bits read
-    0x0bu,      // Fast read command
-    0, 0, 0,    // Address
-    0           // 8 delay cycles
-};
 /**
  * @brief Read 16 bits of data from a given address to the PSRAM SPI PIO,
  * driven by DMA without CPU involvement, blocking until the read is
@@ -430,12 +414,10 @@ static uint8_t read16_command[] = {
  * @return The data at the specified address.
  */
 __force_inline static uint16_t psram_read16(psram_spi_inst_t* spi, uint32_t addr) {
-    read16_command[3] = addr >> 16;
-    read16_command[4] = addr >> 8;
-    read16_command[5] = addr;
-
-    uint16_t val; 
-    pio_spi_write_read_dma_blocking(spi, read16_command, sizeof(read16_command), (unsigned char*)&val, 2);
+    uint32_t cmd[2];
+    uint16_t val;
+    psram_command(cmd, 40, 16, 0x0bu, addr, 0);
+    pio_spi_write_read_dma_blocking(spi, (const uint8_t*)cmd, 7, (unsigned char*)&val, 2);
     return val;
 };
 
@@ -460,16 +442,10 @@ static uint8_t write32_command[] = {
  * @param val Value to write.
  */
 __force_inline static void psram_write32(psram_spi_inst_t* spi, uint32_t addr, uint32_t val) {
-    // Break the address into three bytes and send read command
-    write32_command[3] = addr >> 16;
-    write32_command[4] = addr >> 8;
-    write32_command[5] = addr;
-    write32_command[6] = val;
-    write32_command[7] = val >> 8;
-    write32_command[8] = val >> 16;
-    write32_command[9] = val >> 24;
-
-    pio_spi_write_dma_blocking(spi, write32_command, sizeof(write32_command));
+    uint32_t cmd[3];
+    psram_command(cmd, 64, 0, 0x02u, addr, val);
+    cmd[2] = val >> 16;
+    pio_spi_write_dma_blocking(spi, (const uint8_t*)cmd, 10);
 };
 
 
@@ -498,13 +474,6 @@ __force_inline static void psram_write32_async(psram_spi_inst_t* spi, uint32_t a
 };
 
 
-static uint8_t read32_command[] = {
-    40,         // 40 bits write
-    32,         // 32 bits read
-    0x0bu,      // Fast read command
-    0, 0, 0,    // Address
-    0           // 8 delay cycles
-};
 /**
  * @brief Read 32 bits of data from a given address to the PSRAM SPI PIO,
  * driven by DMA without CPU involvement, blocking until the read is
@@ -518,22 +487,14 @@ static uint8_t read32_command[] = {
  * @return The data at the specified address.
  */
 __force_inline static uint32_t psram_read32(psram_spi_inst_t* spi, uint32_t addr) {
-    read32_command[3] = addr >> 16;
-    read32_command[4] = addr >> 8;
-    read32_command[5] = addr;
-
+    uint32_t cmd[2];
     uint32_t val;
-    pio_spi_write_read_dma_blocking(spi, read32_command, sizeof(read32_command), (unsigned char*)&val, 4);
+    psram_command(cmd, 40, 32, 0x0bu, addr, 0);
+    pio_spi_write_read_dma_blocking(spi, (const uint8_t*)cmd, 7, (unsigned char*)&val, 4);
     return val;
 };
 
 
-static uint8_t write_command[] = {
-    0,          // n bits write
-    0,          // 0 bits read
-    0x02u,      // Fast write command
-    0, 0, 0     // Address
-};
 /**
  * @brief Write @c count bytes of data to a given address to the PSRAM SPI PIO,
  * driven by DMA without CPU involvement, blocking until the write is
@@ -542,27 +503,17 @@ static uint8_t write_command[] = {
  * @param spi The PSRAM configuration instance returned from psram_spi_init().
  * @param addr Address to write to.
  * @param src Pointer to the source data to write.
- * @param count Number of bytes to write.
+ * @param count Number of bytes to write, up to 27.
  */
 __force_inline static void psram_write(psram_spi_inst_t* spi, const uint32_t addr, const uint8_t* src, const size_t count) {
-    // Break the address into three bytes and send read command
-    write_command[0] = (4 + count) * 8;
-    write_command[3] = addr >> 16;
-    write_command[4] = addr >> 8;
-    write_command[5] = addr;
+    uint32_t cmd[9]; // data is here too, to be sent under the same lock
+    psram_command(cmd, (4 + count) * 8, 0, 0x02u, addr, 0);
+    for (size_t i = 0; i < count; ++i) ((uint8_t*)cmd)[6 + i] = src[i];
 
-    pio_spi_write_dma_blocking(spi, write_command, sizeof(write_command));
-    pio_spi_write_dma_blocking(spi, src, count);
+    pio_spi_write_dma_blocking(spi, (const uint8_t*)cmd, 6 + count);
 };
 
 
-static uint8_t read_command[] = {
-    40,         // 40 bits write
-    0,          // n bits read
-    0x0bu,      // Fast read command
-    0, 0, 0,    // Address
-    0           // 8 delay cycles
-};
 /**
  * @brief Read @c count bits of data from a given address to the PSRAM SPI PIO,
  * driven by DMA without CPU involvement, blocking until the read is
@@ -571,15 +522,12 @@ static uint8_t read_command[] = {
  * @param spi The PSRAM configuration instance returned from psram_spi_init().
  * @param addr Address to read from.
  * @param dst Pointer to the destination for the read data.
- * @param count Number of bytes to read.
+ * @param count Number of bytes to read, up to 31.
  */
 __force_inline static void psram_read(psram_spi_inst_t* spi, const uint32_t addr, uint8_t* dst, const size_t count) {
-    read_command[1] = count * 8;
-    read_command[3] = addr >> 16;
-    read_command[4] = addr >> 8;
-    read_command[5] = addr;
-
-    pio_spi_write_read_dma_blocking(spi, read_command, sizeof(read_command), dst, count);
+    uint32_t cmd[2];
+    psram_command(cmd, 40, count * 8, 0x0bu, addr, 0);
+    pio_spi_write_read_dma_blocking(spi, (const uint8_t*)cmd, 7, dst, count);
 };
 
 

@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.3.11<br/>
+Murmulator OS v.0.3.12<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
