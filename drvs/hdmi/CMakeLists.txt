@@ -26,7 +26,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../tools/mez.cmake)
 
 configure_file(memmap.ld.in memmap.ld @ONLY)
 
-foreach (OUTPUT hdmi rgb)
+foreach (OUTPUT hdmi rgb softtv)
 
 set(TARGET ${OUTPUT}.drv)
 add_executable(${TARGET} hdmi.c)
@@ -59,6 +59,8 @@ endif ()
 
 if (OUTPUT STREQUAL "rgb")
     target_compile_definitions(${TARGET} PRIVATE RGB_OUTPUT)
+elseif (OUTPUT STREQUAL "softtv")
+    target_compile_definitions(${TARGET} PRIVATE SOFTTV_OUTPUT)
 endif ()
 
 set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME "${TARGET}")

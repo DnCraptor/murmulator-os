@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #if !M_API_VERSION
-#define M_API_VERSION 27
+#define M_API_VERSION 28
 #endif
 
 #define M_OS_API_SYS_TABLE_ADDRESS 0x10FFF000
@@ -1030,6 +1030,7 @@ inline static size_t free_app_flash(void) {
 #define HDMI_DRV 1
 #define VGA_DRV 2
 #define RGB_DRV 3
+#define SOFTTV_DRV 4 // software composite, M-API v.28
 
 // State of the console, it is shared by all of drivers. The functions of the built-in driver work with it only,
 // so a loadable driver may take them from the table of the built-in one: gd = *get_graphics_driver()

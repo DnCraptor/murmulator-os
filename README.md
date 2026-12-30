@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.5.2<br/>
+Murmulator OS v.0.6.0<br/>
 <br/>
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -50,7 +50,7 @@ Default output: `-DDEFAULT_VIDEO_DRIVER=VGA_DRV` (default), `HDMI_DRV` or `RGB_D
 Applications in /MOS folder have MEZ format since 0.4.0: it is a compact image, that is made from a relocatable .elf file. Previous versions of M-OS are not able to run them, so update the firmware first. Applications in .elf format are still supported (`-DMOS_ELF=OFF` option of cmake excludes it to save 3 KB of flash).<br/>
 `python3 tools/elf2mez.py [app.elf] [app]` - convert an application, `python3 tools/elf2mez.py [app]` - show info about the converted one. Python 3 is required, as for Pico SDK. Format is described in src/mez.h, `add_mez_output` function from tools/mez.cmake converts an application on build.<br/>
 <br/>
-Sources of the video drivers are in drvs/vga and drvs/hdmi (HDMI and RGB), the common part is drvs/drv.h. A driver is an application too: `main` calls `graphics_install_driver` (M-API v.27) and returns 0, then it stays in RAM. A driver for another hardware uses `NO_DRV` as a type of the output and manages the hardware itself.<br/>
+Sources of the video drivers are in drvs/vga and drvs/hdmi (HDMI, RGB and SOFTTV), the common part is drvs/drv.h. A driver is an application too: `main` calls `graphics_install_driver` (M-API v.27) and returns 0, then it stays in RAM. A driver for another hardware uses `NO_DRV` as a type of the output and manages the hardware itself.<br/>
 <br/>
 # MOS build hints:
  - use SDK 1.5.1 https://github.com/raspberrypi/pico-setup-windows/releases<br/>
@@ -139,7 +139,7 @@ mode [#] - set video-mode, for now it is supported:<br/>
 <li>
  <ul>0 - 53x30, 1 - 80x30, 2 - 100x37, 3 - 128x48, 4 - 256x256x2-bit, 5 - 512x256x1-bit, 6 - 320x240x4-bit, 7 - 320x240x8-bit, 8 - 640x480x4-bit - for VGA</ul>
  <ul>0 - 53x30 and 1 - 80x30, 2 - 320x240x4-bit for HDMI</ul>
- <ul>0 - 53x30, 1 - 320x240x8-bit for TV (RGB)</ul>
+ <ul>0 - 53x30, 1 - 320x240x8-bit for TV (RGB) and SOFTTV</ul>
  <ul>Only one mode is available without a driver from the SD-card (see "Video drivers"): 1 for VGA, 0 for HDMI and TV</ul>
 </li>
 less - show not more than one page of other command in pipe, like `ls | less`. Use Ctrl+C for exit.<br/>
@@ -190,14 +190,16 @@ COMSPEC - a path to command interpretator<br/>
 PATH - list of directories to lookup for applications (after BASE and CD)<br/>
 Directories in the config.sys are counted from the root of SD-card.<br/>
 GMODE - set initial graphics mode<br/>
-DRIVER - file of the video driver, `/MOS/vga.drv`, `/MOS/hdmi.drv` or `/MOS/rgb.drv` is used by default (see "Video drivers")<br/>
+DRIVER - file of the video driver, `/MOS/vga.drv`, `/MOS/hdmi.drv`, `/MOS/rgb.drv` or `/MOS/softtv.drv` is used by default (see "Video drivers")<br/>
 CPU - set initial CPU freq. in MHz (see `cpu`)<br/>
 TEMP - specify a folder with temporary files<br/>
 
 # Video drivers
-The firmware contains simple drivers for VGA, HDMI and TV (RGB) with one text mode for each of them. Since v.0.5.0 all of other modes are in the drivers on the SD-card: `vga.drv`, `hdmi.drv` and `rgb.drv` in /MOS folder. The file for the current output is loaded on start and replaces the built-in driver. If there is no such file or it is not able to start, the built-in driver stays.<br/>
+The firmware contains simple drivers for VGA, HDMI, TV (RGB) and software composite TV with one text mode for each of them. Since v.0.5.0 all of other modes are in the drivers on the SD-card: `vga.drv`, `hdmi.drv`, `rgb.drv` and `softtv.drv` in /MOS folder. The file for the current output is loaded on start and replaces the built-in driver. If there is no such file or it is not able to start, the built-in driver stays.<br/>
 `DRIVER=/MOS/my.drv` in the config.sys selects another driver. It is ignored, when the output is selected by a key on start: a driver for this output is used.<br/>
 Press [F8] and hold on the Murmulator reset or power-on, to start with the built-in driver, for example in case there is no picture with the loaded one.<br/>
+Press [1], [2], [3] or [4] and hold on the Murmulator reset or power-on, to select VGA, HDMI, RGB or SOFTTV. `DRIVER=/MOS/softtv.drv` in the config.sys does it without a key.<br/>
+Software composite TV (SOFTTV, based on `tv-software` of pico-launcher) is NTSC. The signal is on the pins of VGA/RGB, as in the TV-SOFT builds of the other firmwares for Murmulator. Text is black and white, since color makes thin letters unreadable; 320x240 graphics of `softtv.drv` is in color.<br/>
 
 # Boot-loader mode
 If uf2 application was started from M-OS, and such application is not designed for M-OS, it is possible to return to M-OS only via reboot:<br/>
@@ -222,7 +224,7 @@ Since v.0.3.7 M-OS is a boot owner for firmwares with embedded [pico-launcher](h
 # TODO
 - [ ] PCp1 builds, and VGA, RGB and sound of m2p1 builds are not tested on hardware
 - [ ] VGA or HDMI is not detected on start, as M-OS for RP2350 does: a build with the wrong default output shows no picture. Keys on start and `DRIVER=` should have priority over the detection
-- [ ] Software composite TV (`drivers/tv-software`): it is not built, since it does not fit in the flash of the kernel (124 KB). It may be made as a loadable driver
+- [ ] Software composite TV (SOFTTV) is not tested on hardware
 - [ ] TFT ST7789 and ILI9341: there is no driver for M-OS, only the pins are described in CMakeLists.txt
 - [ ] m2p1: PSRAM is not supported, there are no `PSRAM_PIN_*` for this board in CMakeLists.txt
 - [ ] PCp1: USB keyboards are not supported

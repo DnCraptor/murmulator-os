@@ -878,7 +878,8 @@ static void video_stop(void) {
     switch (video_type) {
         case HDMI_DRV: hdmi_stop(); break;
         case VGA_DRV: vga_stop(); break;
-        case RGB_DRV: tv_stop(); break;
+        case RGB_DRV:
+        case SOFTTV_DRV: tv_stop(); break;
     }
 }
 
@@ -886,7 +887,8 @@ static bool video_start(void) {
     switch (video_type) {
         case HDMI_DRV: return hdmi_start();
         case VGA_DRV: vga_init(); break;
-        case RGB_DRV: return tv_start();
+        case RGB_DRV:
+        case SOFTTV_DRV: return tv_start(video_type == SOFTTV_DRV);
     }
     return true;
 }
@@ -926,7 +928,8 @@ void graphics_reclock(void) {
     switch (video_type) {
         case HDMI_DRV: hdmi_reclock(); break;
         case VGA_DRV: vga_reclock(); break;
-        case RGB_DRV: tv_reclock(); break;
+        case RGB_DRV:
+        case SOFTTV_DRV: tv_reclock(); break;
         default: if (driver_reclock) driver_reclock();
     }
 }

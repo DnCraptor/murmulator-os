@@ -160,7 +160,8 @@ static void load_video_driver(const char* name) {
     if (drv_builtin_only) return;
     const bool by_output = !name || drv_selected;
     if (by_output) {
-        name = drv == HDMI_DRV ? "/mos/hdmi.drv" : drv == RGB_DRV ? "/mos/rgb.drv" : "/mos/vga.drv";
+        name = drv == HDMI_DRV ? "/mos/hdmi.drv" : drv == RGB_DRV ? "/mos/rgb.drv" :
+               drv == SOFTTV_DRV ? "/mos/softtv.drv" : "/mos/vga.drv";
     }
     FILINFO fno;
     const bool found = f_stat(name, &fno) == FR_OK;
@@ -369,6 +370,12 @@ static kbd_state_t* process_input_on_boot() {
             drv_builtin_only = true; // an output may be selected too
         }
 #ifndef HDMI_ONLY
+        if (sc >= 0x02 && sc <= 0x05) { // 1 - VGA, 2 - HDMI, 3 - RGB, 4 - software composite
+            static const uint8_t outputs[] = { VGA_DRV, HDMI_DRV, RGB_DRV, SOFTTV_DRV };
+            drv = outputs[sc - 0x02];
+            drv_selected = true;
+            break;
+        }
         // DPAD A/TAB start with HDMI, if default is VGA, and vice versa
         if ((nespad_state & DPAD_A) || (sc == 0x0F) /*TAB*/) {
             selectDRV1();

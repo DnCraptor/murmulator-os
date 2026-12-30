@@ -1,9 +1,13 @@
-// HDMI and RGB (RGB_OUTPUT) drivers with all of modes, the hardware part is in M-OS
+// HDMI, RGB (RGB_OUTPUT) and software composite TV (SOFTTV_OUTPUT) drivers with all of modes, the hardware part is in M-OS
 #include "drv.h"
 #include "m-os-api-sdtfn.h"
 
+#if defined(RGB_OUTPUT) || defined(SOFTTV_OUTPUT)
 #ifdef RGB_OUTPUT
 #define OUTPUT RGB_DRV
+#else
+#define OUTPUT SOFTTV_DRV
+#endif
 #define GRAPHICS_MODE 1 // 320x240, 8 bits
 #define BITNESS 8
 #define MODES_COUNT 2
@@ -55,7 +59,7 @@ static bool graphics_renderer(uint8_t* out, uint32_t line) {
     if (!visible || shift_x) fill(out, BACKGROUND * 0x01010101u, 320);
     if (!visible) return true;
     uint8_t* p = out;
-#ifdef RGB_OUTPUT
+#if BITNESS == 8
     const int32_t sx = shift_x;
     int32_t n = 320;
     src += y * 320;
@@ -73,14 +77,14 @@ static bool graphics_renderer(uint8_t* out, uint32_t line) {
     }
     for (; n > 0; --n) {
         const uint32_t c = *src++;
-#ifdef RGB_OUTPUT
+#if BITNESS == 8
         *p++ = c < 240 ? c : 0;
 #else
         *p++ = 200 + (c & 15);
         *p++ = 200 + (c >> 4);
 #endif
     }
-#ifndef RGB_OUTPUT
+#if BITNESS == 4
     const uint32_t fw = st->font_width;
     const uint32_t fh = st->font_height;
     const uint32_t glyph_line = y - st->y * fh;

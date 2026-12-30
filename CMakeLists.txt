@@ -17,7 +17,7 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_RELEASE "0.5.2")
+set(MOS_RELEASE "0.6.0")
 set(MOS_VERSION "${MOS_RELEASE}")
 
 # Target board, the names are the same as in pico-launcher:
@@ -148,7 +148,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
         #DEBUG_APP_LOAD=1
         #CFG_TUSB_DEBUG=3
 
-        M_API_VERSION=27
+        M_API_VERSION=28
         DRV_API_VERSION=27
         MIN_API_VERSION=14
         MOS_VERSION_STR="${MOS_VERSION}"

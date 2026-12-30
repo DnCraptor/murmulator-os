@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 - 2026-12-30
+M-API v.28
+- Software composite TV output (SOFTTV, NTSC) on the pins of VGA/RGB, it is based on the driver of pico-launcher. The firmware has 53x30 text mode, `softtv.drv` adds 320x240 graphics.
+- [1], [2], [3] and [4] on start select VGA, HDMI, RGB and SOFTTV.
+
 ## 0.5.2 - 2026-12-30
 M-API v.27
 - Names of the files start with the board, as for the other firmwares: `m1p1-murmulator-os-VGA-HDMI-RGB-I2S-0.5.2.uf2`.

@@ -30,6 +30,6 @@ void hdmi_stop(void);
 void hdmi_reclock(void);
 void hdmi_set_palette(uint8_t i, uint32_t color888);
 
-bool tv_start(void);
+bool tv_start(bool composite); // RGB or software composite
 void tv_stop(void);
 void tv_reclock(void);
