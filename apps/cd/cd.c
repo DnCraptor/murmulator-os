@@ -11,17 +11,14 @@ int main() {
         return 1;
     }
     char* d = ctx->argv[1];
-    if (strcmp(d, "\\") == 0 || strcmp(d, "/") == 0) {
-        goto a;
-    }
-    FILINFO* pfileinfo = (FILINFO*)malloc(sizeof(FILINFO));
-    if (f_stat(d, pfileinfo) != FR_OK || !(pfileinfo->fattrib & AM_DIR)) {
-        free(pfileinfo);
+    DIR* dir = (DIR*)malloc(sizeof(DIR));
+    FRESULT res = f_opendir(dir, d); // f_stat is not applicable to the root
+    f_closedir(dir);
+    free(dir);
+    if (res != FR_OK) {
         fgoutf(ctx->std_err, "Unable to find directory: '%s'\n", d);
         return 1;
     }
-    free(pfileinfo);
-a:
     set_ctx_var(ctx, "CD", d);
     return 0;
 }

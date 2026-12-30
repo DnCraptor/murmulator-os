@@ -4,6 +4,7 @@
 // #define DEBUG
 
 static string_t* s_cmd = NULL;
+static int cmd_history_idx; // -1 - after the last line
 
 inline static void cmd_backspace() {
     if (s_cmd->size == 0) {
@@ -25,6 +26,8 @@ inline static void prompt(cmd_ctx_t* ctx) {
     printf("[%s]", cd);
     graphics_set_con_color(7, 0);
     printf("$ ");
+    string_resize(s_cmd, 0);
+    cmd_history_idx = -1;
 }
 
 inline static bool cmd_enter(cmd_ctx_t* ctx) {
@@ -33,7 +36,6 @@ inline static bool cmd_enter(cmd_ctx_t* ctx) {
         return true;
     }
     prompt(ctx);
-    string_resize(s_cmd, 0);
     return false;
 }
 
@@ -44,21 +46,15 @@ inline static void cancel_entered() {
     }
 }
 
-static int cmd_history_idx;
-
-inline static void cmd_up(cmd_ctx_t* ctx) {
+static void cmd_history(cmd_ctx_t* ctx, int d) {
     cancel_entered();
-    cmd_history_idx--;
-    int idx = history_steps(ctx, cmd_history_idx, s_cmd);
-    if (cmd_history_idx < 0) cmd_history_idx = idx;
-    gouta(s_cmd->p);
-}
-
-inline static void cmd_down(cmd_ctx_t* ctx) {
-    cancel_entered();
-    if (cmd_history_idx == -2) cmd_history_idx = -1;
-    cmd_history_idx++;
+    if (cmd_history_idx < 0) {
+        cmd_history_idx = history_steps(ctx, -1, s_cmd); // count of lines
+        string_resize(s_cmd, 0);
+    }
+    if (cmd_history_idx || d > 0) cmd_history_idx += d; // stay on the first line
     history_steps(ctx, cmd_history_idx, s_cmd);
+    if (!s_cmd->size) cmd_history_idx = -1;
     gouta(s_cmd->p);
 }
 
@@ -75,18 +71,16 @@ int main(void) {
 */
     s_cmd = new_string_v();
     prompt(ctx);
-    cmd_history_idx = -2;
     while(1) {
         char c = getch();
         if (c) {
             if (c == CHAR_CODE_BS) cmd_backspace();
-            else if (c == CHAR_CODE_UP) cmd_up(ctx);
-            else if (c == CHAR_CODE_DOWN) cmd_down(ctx);
+            else if (c == CHAR_CODE_UP) cmd_history(ctx, -1);
+            else if (c == CHAR_CODE_DOWN) cmd_history(ctx, 1);
             else if (c == CHAR_CODE_TAB) cmd_tab(ctx, s_cmd);
             else if (c == CHAR_CODE_ESC) {
                 blimp(15, 1);
                 printf("\n");
-                string_resize(s_cmd, 0);
                 prompt(ctx);
             }
             else if (c == CHAR_CODE_ENTER) {
@@ -99,5 +93,4 @@ int main(void) {
             else if (c != CHAR_CODE_EOF) type_char(c);
         }
     }
-    __unreachable();
 }
