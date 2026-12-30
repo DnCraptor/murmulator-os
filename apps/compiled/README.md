@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.3.5<br/>
+Murmulator OS v.0.3.7<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -38,7 +38,14 @@ hex [file]/[@addr] - show file or RAM as hexidecimal dump. Use Ctrl+C to interru
 tail [-n #] [file] - show specified (or 10) last lines from the file. Use Ctrl+C to interrupt.<br/>
 usb [on/off] - start a process to mount murmulator CD-card as USB-drive (NESPAD [B] button in mc)<br/>
 mc - Murmulator Commander, use [CTRL]+[O] to show console, and [CTRL]+[Enter] for fast type current file path<br/>
-mcview [file] - Murmulator Commander Viewer<br/>
+<li>
+ <ul>[Ins] - mark a file. [F5], [F6] and [F8] are applied to all of marked files</ul>
+ <ul>[Left], [Right] - change width of the panels, [Home], [End], [PgUp], [PgDn] - fast navigation</ul>
+ <ul>[SHIFT]+[F4] - create a new file, [SHIFT]+[F5], [SHIFT]+[F6] - copy or move (rename) in the same folder</ul>
+ <ul>[CTRL]+[F3], [F4], [F6], [F7], [F8] - sort by name, extension, size, do not sort, sort by date (second time - in reverse order)</ul>
+ <ul>[CTRL]+[R] - reread folders, [Esc] - cancel copying or removing</ul>
+</li>
+mcview [file] - Murmulator Commander Viewer, use [Up], [Down], [PgUp], [PgDn], [Home], [End] for navigation, [Esc] or [F10] for exit<br/>
 mcedit [file] - Murmulator Commander Editor<br/>
 mv [from_file_name] [to_file_name] - move/rename the file<br/>
 gmode [#] - simple graphics mode test<br/>

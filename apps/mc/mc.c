@@ -1,37 +1,38 @@
 #include "m-os-api.h"
-#include "m-os-api-sdtfn.h"
+#include "m-os-api-timer.h"
 
-// #define DEBUG 1
+// W/A: m-os-api-c-string.h uses it, the whole m-os-api-sdtfn.h is too big for that
+void* memcpy(void* dst, const void* src, size_t sz) {
+    typedef void* (*fn)(void*, const void*, size_t);
+    return ((fn)_sys_table_ptrs[167])(dst, src, sz);
+}
 
-const char CD[] = "CD";
-const char TEMP[] = "TEMP";
-const char _mc_res[] = ".mc.sav";
+static const char CD[] = "CD";
+static const char MC_CD[] = "MC_CD"; // CD on the last exit from mc (not defined after reboot)
+static const char TEMP[] = "TEMP";
+static const char _mc_rc[] = ".mc.rc";
+#define MC_RC_MAGIC 0x3152434D // MCR1
 
-static void m_window();
-static void redraw_window();
-static void draw_cmd_line(void);
-static void bottom_line();
-static void construct_full_name(string_t* dst, const char* folder, const char* file);
-static void construct_full_name_s(string_t* dst, const string_t* folder, const string_t* file);
-static bool m_prompt(const char* txt);
-static void no_selected_file();
-static bool cmd_enter(cmd_ctx_t* ctx);
-static void enter_pressed();
-static void handle_down_pressed();
+#define FIRST_FILE_LINE_ON_PANEL_Y 1
+#define SCROLL_STEP 5
+#define MIN_FREE_HEAP (8 << 10) // to be left free, when the list of files is loaded
+#define MAX_PATH_LEN 511
 
-#define PANEL_TOP_Y 0
-#define FIRST_FILE_LINE_ON_PANEL_Y (PANEL_TOP_Y + 1)
-static uint32_t MAX_HEIGHT, MAX_WIDTH;
-static uint8_t PANEL_LAST_Y, F_BTN_Y_POS, CMD_Y_POS, LAST_FILE_LINE_ON_PANEL_Y;
-#define TOTAL_SCREEN_LINES MAX_HEIGHT
-static char* line;
-
-static bool reboot_requested;
-static volatile uint32_t lastCleanableScanCode;
-static volatile uint32_t lastSavedScanCode;
-static bool hidePannels = false;
-
-static int cmd_history_idx = -2;
+// scan codes
+#define KEY_CTRL  0x1D
+#define KEY_LSHFT 0x2A
+#define KEY_RSHFT 0x36
+#define KEY_ALT   0x38
+#define KEY_F1    0x3B
+#define KEY_F10   0x44
+#define KEY_HOME  0x47
+#define KEY_PG_UP 0x49
+#define KEY_LEFT  0x4B
+#define KEY_RIGHT 0x4D
+#define KEY_END   0x4F
+#define KEY_PG_DN 0x51
+#define KEY_INS   0x52
+#define KEY_RELEASED 0x80
 
 typedef enum sort_type {
     BY_NAME_ASC = 0,
@@ -45,1769 +46,1316 @@ typedef enum sort_type {
     BY_NOTHING
 } sort_type_t;
 
-static volatile bool ctrlPressed = false;
-static volatile bool altPressed = false;
-static volatile bool leftPressed = false;
-static volatile bool rightPressed = false;
-static volatile bool upPressed = false;
-static volatile bool downPressed = false;
-static volatile bool homePressed = false;
-static volatile bool endPressed = false;
-
-// TODO:
-static const bool is_dendy_joystick = true;
-#define DPAD_STATE_DELAY 200
-static int nespad_state_delay = DPAD_STATE_DELAY;
-static uint8_t nespad_state, nespad_state2;
-static bool mark_to_exit_flag = false;
-
-static string_t* s_cmd;
-
-inline static void nespad_read() {
-    nespad_stat(&nespad_state, &nespad_state2);
-}
-
-inline static void scan_code_processed() {
-  if (lastCleanableScanCode) {
-      lastSavedScanCode = lastCleanableScanCode;
-  }
-  lastCleanableScanCode = 0;
-}
-
-static void scan_code_cleanup() {
-  lastSavedScanCode = 0;
-  lastCleanableScanCode = 0;
-}
-
-// type of F1-F10 function pointer
-typedef void (*fn_1_12_ptr)(uint8_t);
-
-#define BTN_WIDTH 8
-typedef struct fn_1_12_tbl_rec {
-    char pre_mark;
-    char mark;
-    char name[BTN_WIDTH];
-    fn_1_12_ptr action;
-} fn_1_12_tbl_rec_t;
-
-#define BTNS_COUNT 12
-typedef fn_1_12_tbl_rec_t fn_1_12_tbl_t[BTNS_COUNT];
-
 typedef struct {
-    int selected_file_idx;
-    int start_file_offset;
-} indexes_t;
+    FSIZE_t fsize;  /* File size */
+    WORD    fdate;  /* Modified date */
+    WORD    ftime;  /* Modified time */
+    BYTE    fattr;  /* File attribute */
+    char    name[];
+} file_info_t;
 
 typedef struct file_panel_desc {
     int left;
-    int width;
-    int files_number;
+    int width; // 0 - not visible
     string_t* s_path;
-    indexes_t indexes[16]; // TODO: some ext. limit logic or tree_t usage
-    int level;
+    int sel; // selected item, item #0 is ".." (except the root folder)
+    int top; // first visible item
     sort_type_t sort_type;
-    list_t* selected_files_lst;
+    list_t* marked; // file_info_t*
 } file_panel_desc_t;
-static void fill_panel(file_panel_desc_t* p);
-static void collect_files(file_panel_desc_t* p);
 
-static file_panel_desc_t* left_panel;
-static file_panel_desc_t* right_panel;
+// W/A: the content of .bss is not guaranteed on start, all of these to be set in main()
+static cmd_ctx_t* ctx;
+static uint32_t MAX_HEIGHT, MAX_WIDTH;
+static uint8_t PANEL_LAST_Y, F_BTN_Y_POS, CMD_Y_POS, LAST_FILE_LINE_ON_PANEL_Y;
+static char* line;
+static string_t* s_cmd;
+static int cmd_history_idx;
+static uint32_t cmd_rows; // number of lines used by the command line
+static bool hidePannels;
+static bool mark_to_exit_flag;
+static bool reboot_requested;
+
+static file_panel_desc_t panels[2];
+#define left_panel (&panels[0])
+#define right_panel (&panels[1])
 static file_panel_desc_t* psp;
+static uint8_t active_width; // width of the active panel, 1/4 of the screen
 
-static color_schema_t* pcs;
+// there is only one list of files in RAM, so the owner of it should be the active panel, if possible
+static file_panel_desc_t* files_owner;
+static file_info_t** files;
+static int files_num, files_alloc;
+static bool files_truncated;
 
-typedef struct {
-    string_t* s_name;
-    FSIZE_t fsize;  /* File size */
-	WORD	fdate;  /* Modified date */
-	WORD	ftime;  /* Modified time */
-    BYTE    fattr;  /* File attribute */
-} file_info_t;
-static array_t* files_info_arr = NULL; // of file_info_t*
+static int name_off, name_max_off; // scrolling of the selected long name
+static uint32_t name_tick;
+static uint32_t cursor_tick;
+static bool cursor_hidden;
 
-static file_info_t* new_file_info(FILINFO* fi) {
-    file_info_t* res = (file_info_t*)malloc(sizeof(file_info_t));
-    res->s_name = new_string_cc(fi->fname);
-    res->fsize = fi->fsize;
-    res->fdate = fi->fdate;
-    res->ftime = fi->ftime;
-    res->fattr = fi->fattrib;
-    return res;
+static scancode_handler_t scancode_handler;
+static volatile uint8_t pressed_fn; // F-key waiting for the release
+static volatile uint8_t key; // last not processed key, that has no char code
+#define MOD_ALT   1
+#define MOD_CTRL  2
+#define MOD_SHIFT 4
+static volatile uint8_t mods;
+static uint8_t drawn_mods;
+static bool usb_attached;
+#define DPAD_STATE_DELAY 200
+static int nespad_state_delay;
+
+static color_schema_t cs = {
+    .BACKGROUND_FIELD_COLOR = 1, // Blue
+    .FOREGROUND_FIELD_COLOR = 7, // White
+    .HIGHLIGHTED_FIELD_COLOR = 15, // LightWhite
+    .BACKGROUND_F1_12_COLOR = 0, // Black
+    .FOREGROUND_F1_12_COLOR = 7, // White
+    .BACKGROUND_F_BTN_COLOR = 3, // Green
+    .FOREGROUND_F_BTN_COLOR = 0, // Black
+    .BACKGROUND_CMD_COLOR = 0, // Black
+    .FOREGROUND_CMD_COLOR = 7, // White
+    .BACKGROUND_SEL_BTN_COLOR = 11, // Light Blue
+    .FOREGROUND_SELECTED_COLOR = 0, // Black
+    .BACKGROUND_SELECTED_COLOR = 11 // Light Blue
+};
+#define pcs (&cs)
+
+static void redraw_window();
+static void bottom_line();
+static void draw_cmd_line();
+
+// ---------------------------------------- strings ----------------------------------------
+
+// the last part of the string is more useful for a long path
+static char* tail(char* s, int max) {
+    int len = strlen(s);
+    return len > max ? s + len - max : s;
 }
 
-static file_info_t* file_info_copy(file_info_t* fi) {
-    file_info_t* res = (file_info_t*)malloc(sizeof(file_info_t));
-    res->s_name = new_string_cs(fi->s_name);
-    res->fsize = fi->fsize;
-    res->fdate = fi->fdate;
-    res->ftime = fi->ftime;
-    res->fattr = fi->fattr;
-    return res;
+static bool is_slash(char c) {
+    return c == '/' || c == '\\';
 }
 
-static file_info_t* fi_allocator(void) {
-    file_info_t* res = (file_info_t*)calloc(sizeof(file_info_t), 1);
-    res->s_name = new_string_v();
-    return res;
+static bool ends_with_slash(const string_t* s) {
+    return s->size && is_slash(s->p[s->size - 1]);
 }
 
-static void fi_deallocator(file_info_t* p) {
-    delete_string(p->s_name);
-    free(p);
+static void add_name(string_t* s_path, const char* name) {
+    if (!ends_with_slash(s_path)) string_push_back_c(s_path, '/');
+    string_push_back_cc(s_path, name);
 }
 
-static file_info_t* selected_file(file_panel_desc_t* p, bool with_refresh);
-
-int _init(void) {
-    s_cmd = 0;
-    hidePannels = false;
-
-    ctrlPressed = false;
-    altPressed = false;
-    leftPressed = false;
-    rightPressed = false;
-    upPressed = false;
-    downPressed = false;
-    homePressed = false;
-    endPressed = false;
-
-    nespad_state_delay = DPAD_STATE_DELAY;
-    nespad_state = nespad_state2 = 0;
-    mark_to_exit_flag = false;
-    scan_code_cleanup();
-
-    cmd_history_idx = -2;
+static void construct_full_name(string_t* dst, const char* folder, const char* file) {
+    string_replace_cs(dst, folder);
+    add_name(dst, file);
 }
 
-inline static void m_cleanup() {
-    array_resize(files_info_arr, 0);
+static const char* name_only(const string_t* s_path) {
+    int i = s_path->size;
+    while (i > 0 && !is_slash(s_path->p[i - 1])) --i;
+    return s_path->p + i;
 }
 
-static void do_nothing(uint8_t cmd) {
-    if (hidePannels) return;
-    snprintf(line, MAX_WIDTH, "CMD: F%d", cmd + 1);
-    const line_t lns[2] = {
-        { -1, "Not yet implemented function" },
-        { -1, line }
-    };
-    const lines_t lines = { 2, 3, lns };
-    draw_box(pcs, (MAX_WIDTH - 60) / 2, 7, 60, 10, "Info", &lines);
-    vTaskDelay(1500);
-    redraw_window();
+// go to the parent folder, returns false for the root one
+static bool cut_name(string_t* s_path) {
+    if (s_path->size <= 1) return false;
+    int i = name_only(s_path) - s_path->p;
+    string_resize(s_path, i > 1 ? i - 1 : 1);
+    return true;
 }
 
-static file_info_t* selected_file(file_panel_desc_t* p, bool with_refresh) {
-    int start_file_offset = p->indexes[p->level].start_file_offset;
-    int selected_file_idx = p->indexes[p->level].selected_file_idx;
-    if (selected_file_idx == FIRST_FILE_LINE_ON_PANEL_Y && start_file_offset == 0 && p->s_path->size > 1) {
+static bool has_ext(const char* name, const char* ext) { // ext - in lower case
+    name = tail((char*)name, 4);
+    for (; *ext; ++ext, ++name) {
+        if (*ext != (*name | (*ext > '9' ? 0x20 : 0))) return false;
+    }
+    return true;
+}
+
+static bool needs_quotes(const char* s) {
+    for (; *s; ++s) {
+        if (*s == ' ' || *s == '\t' || *s == '&' || *s == '|' || *s == '<' || *s == '>') return true;
+    }
+    return false;
+}
+
+static void set_var(const char* key, char* val) {
+    // W/A: the key is not copied by the kernel, but it should be available after exit from this application
+    set_ctx_var(ctx, get_ctx_var(ctx, key) ? key : copy_str(key), val);
+}
+
+// ---------------------------------------- keyboard ----------------------------------------
+
+static bool scancode_handler_impl(const uint32_t ps2scancode) {
+    uint8_t c = ps2scancode & 0xFF;
+    uint8_t k = c & ~KEY_RELEASED;
+    uint8_t mod = k == KEY_ALT ? MOD_ALT : k == KEY_CTRL ? MOD_CTRL
+        : (ps2scancode < 0x100 && (k == KEY_LSHFT || k == KEY_RSHFT)) ? MOD_SHIFT : 0; // E02A/E0AA are not about Shift
+    if (mod) {
+        if (c == k) mods |= mod;
+        else mods &= ~mod;
+    } else if (k >= KEY_F1 && k <= KEY_F10) {
+        if (c == k) {
+            pressed_fn = k;
+        } else if (pressed_fn == k) { // do not leave a pressed key for the next application
+            key = k;
+            pressed_fn = 0;
+        }
+    } else if (
+        c == KEY_HOME || c == KEY_PG_UP || c == KEY_LEFT || c == KEY_RIGHT || c == KEY_END || c == KEY_PG_DN || c == KEY_INS
+    ) {
+        if (ps2scancode >= 0x100 || !(get_leds_stat() & PS2_LED_NUM_LOCK)) key = c;
+    }
+    return scancode_handler ? scancode_handler(ps2scancode) : false;
+}
+
+static void blink_cursor() {
+    uint32_t now = time_us_32();
+    if (now - cursor_tick >= 500000) {
+        cursor_tick = now;
+        cursor_hidden = !cursor_hidden;
+        set_cursor_color(cursor_hidden ? 0 : 15);
+    }
+}
+
+// returns state of joystick's buttons, if it is a time to process it
+static uint8_t nespad_read() {
+    uint8_t state = 0, state2 = 0;
+    nespad_stat(&state, &state2);
+    if (nespad_state_delay > 0) {
+        if (state) --nespad_state_delay;
+        else nespad_state_delay = 0;
         return 0;
     }
-    if (with_refresh) {
-        collect_files(p);
-    }
-    int y = 1;
-    int files_number = 0;
-    if (start_file_offset == 0 && p->s_path->size > 1) {
-        y++;
-        files_number++;
-    }
-    for(int fn = 0; fn < files_info_arr->size; ++ fn) {
-        file_info_t* fp = array_get_at(files_info_arr, fn);
-        if (start_file_offset <= files_number && y <= LAST_FILE_LINE_ON_PANEL_Y) {
-            if (selected_file_idx == y) {
-                return fp;
-            }
-            y++;
-        }
-        files_number++;
-    }
-    return 0; // ?? what a case?
+    if (state) nespad_state_delay = DPAD_STATE_DELAY;
+    return state;
 }
 
-static FRESULT m_unlink_recursive(char * path) {
-    DIR* pdir = (DIR*)malloc(sizeof(DIR));
-    FRESULT res = f_opendir(pdir, path);
-    if (res != FR_OK) {
-        free(pdir);
-        return res;
+// for dialogs: returns char code, TAB - for an attempt to move left/right
+static char wait_key() {
+    key = 0;
+    for (;;) {
+        char c = getch_now();
+        if (c) return c == CHAR_CODE_EOF ? CHAR_CODE_ESC : c;
+        uint8_t k = key;
+        key = 0;
+        uint8_t pad = nespad_read();
+        if (pad & DPAD_A) return CHAR_CODE_ENTER;
+        if (pad & DPAD_B) return CHAR_CODE_ESC;
+        if (k == KEY_LEFT || k == KEY_RIGHT || (pad & (DPAD_LEFT | DPAD_RIGHT | DPAD_SELECT))) return CHAR_CODE_TAB;
+        blink_cursor();
+        vTaskDelay(1);
     }
-    FILINFO* pfileInfo = (FILINFO*) malloc(sizeof(FILINFO));
-    string_t* s_path = new_string_v();
-    while(f_readdir(pdir, pfileInfo) == FR_OK && pfileInfo->fname[0] != '\0') {
-        gouta(".");
-        construct_full_name(s_path, path, pfileInfo->fname); // TODO: s_name (modify ff)
-        if (pfileInfo->fattrib & AM_DIR) {
-            res = m_unlink_recursive(s_path->p);
-        } else {
-            res = f_unlink(s_path->p);
-        }
-        if (res != FR_OK) break;
-    }
-    delete_string(s_path);
-    free(pfileInfo);
-    f_closedir(pdir);
-    free(pdir);
-    res = f_unlink(path);
-    return res;
 }
 
-static void m_delete_file(uint8_t cmd) {
-    if (hidePannels) return;
-    size_t mselsz = psp->selected_files_lst->size;
-    file_info_t* fp = selected_file(psp, true);
-    if (!mselsz && !fp) {
-       no_selected_file();
-       return;
-    }
-    string_t* s_path = new_string_cc("Remove ");
-    if (mselsz) {
-        char mselsz_s[16];
-        snprintf(mselsz_s, 16, "%d", mselsz);
-        string_push_back_cc(s_path, mselsz_s);
-        string_push_back_cc(s_path, " files?");
-    } else {
-        string_push_back_c(s_path, '\'');
-        string_push_back_cs(s_path, fp->s_name);
-        string_push_back_cc(s_path, fp->fattr & AM_DIR ? "' folder?" : "' file?");
-    }
-    if (m_prompt(s_path->p)) {
-        FRESULT result;
-        if (mselsz) {
-            list_t* lst = psp->selected_files_lst;
-            node_t* i = lst->last;
-            while(i) {
-                node_t* prev = i->prev;
-                if ( i->data ) {
-                    file_info_t* fi = (file_info_t*)i->data;
-                    construct_full_name_s(s_path, psp->s_path, fi->s_name);
-                    result = fi->fattr & AM_DIR ? m_unlink_recursive(s_path->p) : f_unlink(s_path->p);
-                    gouta(".");
-                    if (result != FR_OK) break;
-                    list_erase_node(lst, i);
-                }
-                i = prev;
-            }
-        } else {
-            construct_full_name_s(s_path, psp->s_path, fp->s_name);
-            result = fp->fattr & AM_DIR ? m_unlink_recursive(s_path->p) : f_unlink(s_path->p);
-        }
-        if (result != FR_OK) {
-            size_t width = MAX_WIDTH > 60 ? 60 : 40;
-            size_t x = (MAX_WIDTH - width) >> 1;
-            snprintf(line, width - 2, "FRESULT: %d", result);
-            const line_t lns[3] = {
-                { -1, "Unable to delete selected item!" },
-                { -1, s_path->p },
-                { -1, line }
-            };
-            const lines_t lines = { 3, 2, lns };
-            draw_box(pcs, x, 7, width, 10, "Error", &lines);
-            sleep_ms(2500);
-        } else {
-            psp->indexes[psp->level].selected_file_idx--;
-        }
-    }
-    delete_string(s_path);
-    // TODO: select last file in the list?
-    redraw_window();    
+// ---------------------------------------- dialogs ----------------------------------------
+
+static void m_box(const char* title, const line_t* lns, uint8_t n) {
+    int width = MAX_WIDTH > 60 ? 60 : 40;
+    const lines_t lines = { n, 2, (line_t*)lns };
+    draw_box(pcs, (MAX_WIDTH - width) >> 1, 7, width, 10, title, &lines);
 }
 
-inline static FRESULT m_copy(char* path, char* dest) {
-    FIL* pfile1 = (FIL*)malloc(sizeof(FIL));
-    FRESULT result = f_open(pfile1, path, FA_READ);
-    if (result != FR_OK) {
-        free(pfile1);
-        return result;
-    }
-    FIL* pfile2 = (FIL*)malloc(sizeof(FIL));
-    result = f_open(pfile2, dest, FA_WRITE | FA_CREATE_ALWAYS);
-    if (result != FR_OK) {
-        free(pfile1);
-        free(pfile2);
-        f_close(pfile1);
-        return result;
-    }
-    UINT br;
-    void* buff = malloc(512);
-    do {
-        result = f_read(pfile1, buff, 512, &br);
-        if (result != FR_OK || br == 0) break;
-        UINT bw;
-        f_write(pfile2, buff, br, &bw);
-        if (result != FR_OK) break;
-    } while (br);
-    free(buff);
-    free(pfile1);
-    free(pfile2);
-    f_close(pfile1);
-    f_close(pfile2);
-    return result;
+static void m_error(const char* txt, char* path, FRESULT res) {
+    char t[16];
+    snprintf(t, sizeof(t), "FRESULT: %d", res);
+    const line_t lns[3] = {
+        { -1, (char*)txt },
+        { -1, tail(path, 38) },
+        { -1, res == FR_TIMEOUT ? "Cancelled" : t }
+    };
+    m_box("Error", lns, 3);
+    sleep_ms(2500);
 }
 
-static FRESULT m_copy_recursive(const char* path, const char* dest) {
-    DIR* pdir = (DIR*)malloc(sizeof(DIR));
-    FRESULT res = f_opendir(pdir, path);
-    if (res != FR_OK) {
-        free(pdir);
-        return res;
-    }
-    res = f_mkdir(dest);
-    if (res != FR_OK) {
-        free(pdir);
-        return res;
-    }
-    FILINFO* pfileInfo = (FILINFO*) malloc(sizeof(FILINFO));
-    string_t* s_path = new_string_v();
-    string_t* s_dest = new_string_v();
-    while(f_readdir(pdir, pfileInfo) == FR_OK && pfileInfo->fname[0] != '\0') {
-        gouta(".");
-        construct_full_name(s_path, path, pfileInfo->fname);
-        construct_full_name(s_dest, dest, pfileInfo->fname);
-        if (pfileInfo->fattrib & AM_DIR) {
-            res = m_copy_recursive(s_path->p, s_dest->p);
-        } else {
-            res = m_copy(s_path->p, s_dest->p);
-        }
-        if (res != FR_OK) break;
-    }
-    free(s_dest);
-    free(s_path);
-    free(pfileInfo);
-    f_closedir(pdir);
-    free(pdir);
-    return res;
-}
-
-static bool m_prompt(const char* txt) {
+static bool m_prompt(char* txt) {
     const line_t lns[1] = {
         { -1, txt },
     };
-    const lines_t lines = { 1, 2, lns };
-    size_t width = MAX_WIDTH > 60 ? 60 : 40;
-    size_t shift = MAX_WIDTH > 60 ? 10 : 0;
-    size_t x = (MAX_WIDTH - width) >> 1;
-    draw_box(pcs, x, 7, width, 10, "Are you sure?", &lines);
+    m_box("Are you sure?", lns, 1);
+    int x = (MAX_WIDTH >> 1) - 14;
     bool yes = true;
-    draw_button(pcs, x + shift + 6, 12, 11, "Yes", yes);
-    draw_button(pcs, x + shift + 25, 12, 10, "No", !yes);
-    while(1) {
-        bool tabPressed = false;
-        char c = getch_now();
-        if (c) {
-            if (c == CHAR_CODE_ENTER) {
-                scan_code_cleanup();
-                return yes;
-            }
-            if (c == CHAR_CODE_ESC) {
-                scan_code_cleanup();
-                return false;
-            }
-            if (c == CHAR_CODE_TAB) {
-                tabPressed = true;
-            }
-        }
+    for (;;) {
+        draw_button(pcs, x, 12, 11, "Yes", yes);
+        draw_button(pcs, x + 19, 12, 10, "No", !yes);
+        char c = wait_key();
+        if (c == CHAR_CODE_ENTER) return yes;
+        if (c == CHAR_CODE_ESC) return false;
+        if (c == CHAR_CODE_TAB) yes = !yes;
+    }
+}
 
-        if (is_dendy_joystick) {
-            if (is_dendy_joystick) nespad_read();
-            if (nespad_state_delay > 0) {
-                nespad_state_delay--;
-                sleep_ms(1);
-            }
-            else {
-                nespad_state_delay = DPAD_STATE_DELAY;
-                if (nespad_state & DPAD_A) {
-                    return yes;
-                }
-                if (nespad_state & DPAD_B) {
-                    return false;
-                }
-                if(nespad_state & DPAD_UP) {
-                    upPressed = true;
-                } else if(nespad_state & DPAD_DOWN) {
-                    downPressed = true;
-                } else if (nespad_state & DPAD_LEFT) {
-                    leftPressed = true;
-                } else if (nespad_state & DPAD_RIGHT) {
-                    rightPressed = true;
-                } else if (nespad_state & DPAD_SELECT) {
-                    tabPressed = true;
-                }
-            }
-        }
-        if (tabPressed || leftPressed || rightPressed) { // TODO: own msgs cycle
-            yes = !yes;
-            draw_button(pcs, x + shift + 6, 12, 11, "Yes", yes);
-            draw_button(pcs, x + shift + 25, 12, 10, "No", !yes);
-            tabPressed = leftPressed = rightPressed = false;
-            scan_code_cleanup();
+static bool edit_name(const char* title, string_t* s_name) {
+    int width = MAX_WIDTH - 8;
+    int y = MAX_HEIGHT / 2 - 1;
+    draw_panel(pcs, 2, y - 2, width + 4, 5, (char*)title, 0);
+    for (;;) {
+        char* visible = tail(s_name->p, width - 1);
+        draw_label(pcs, 4, y, width, visible, true, true);
+        graphics_set_con_pos(4 + strlen(visible), y);
+        uint8_t c = wait_key();
+        if (c == CHAR_CODE_ENTER) return s_name->size > 0;
+        if (c == CHAR_CODE_ESC) return false;
+        if (c == CHAR_CODE_BS && s_name->size) {
+            string_resize(s_name, s_name->size - 1);
+        } else if (c >= ' ' && s_name->size < MAX_PATH_LEN) {
+            string_push_back_c(s_name, c);
+        } else {
+            blimp(10, 5);
         }
     }
-    __builtin_unreachable;
 }
 
 static void no_selected_file() {
-    const line_t lns[1] = {
+    static const line_t lns[1] = {
         { -1, "Pls. select some file for this action" },
     };
-    const lines_t lines = { 1, 3, lns };
-    draw_box(pcs, (MAX_WIDTH - 60) / 2, 7, 60, 10, "Info", &lines);
+    m_box("Info", lns, 1);
     sleep_ms(1500);
     redraw_window();
 }
 
-static FRESULT m_copy_file_impl(file_info_t* fp) {
-    file_panel_desc_t* dsp = psp == left_panel ? right_panel : left_panel;
+static void m_info(uint8_t cmd) {
+    static const line_t lns[] = {
+        { 1, "It is Murmulator OS Commander" },
+        { 1, "" },
+        { 1, "Tab - other panel, Ins - mark" },
+        { 1, "Left, Right - width of panels" },
+        { 1, "Shift+F4 - new file" },
+        { 1, "Shift+F5, F6 - in the same folder" },
+        { 1, "Ctrl+Enter - insert file name" },
+        { 1, "Alt+Enter - run from flash" },
+        { 1, "Ctrl+O - show/hide console" },
+        { 1, "Ctrl+R - reread folders" },
+        { 1, "Alt+F10 - USB-drive on/off" }
+    };
+    const lines_t lines = { sizeof(lns) / sizeof(lns[0]), 1, (line_t*)lns };
+    draw_box(pcs, 5, 2, MAX_WIDTH - 10, MAX_HEIGHT - 6, "Help", &lines);
+    char c;
+    do {
+        c = wait_key();
+    } while (c != CHAR_CODE_ENTER && c != CHAR_CODE_ESC);
+    redraw_window();
+}
+
+// ---------------------------------------- files list ----------------------------------------
+
+static file_info_t* new_file_info(const char* name, BYTE fattr) {
+    size_t sz = strlen(name) + 1;
+    file_info_t* res = (file_info_t*)malloc(sizeof(file_info_t) + sz);
+    if (res) {
+        strncpy(res->name, name, sz);
+        res->fattr = fattr;
+    }
+    return res;
+}
+
+static void m_cleanup() {
+    while (files_num) {
+        free(files[--files_num]);
+    }
+    files_owner = 0;
+    files_truncated = false;
+}
+
+static bool m_add_file(FILINFO* fi) {
+    if (xPortGetFreeHeapSize() < MIN_FREE_HEAP + files_alloc * sizeof(file_info_t*)) return false;
+    if (files_num == files_alloc) {
+        file_info_t** p = (file_info_t**)malloc((files_alloc + 64) * sizeof(file_info_t*));
+        if (!p) return false;
+        if (files) {
+            memcpy(p, files, files_num * sizeof(file_info_t*));
+            free(files);
+        }
+        files = p;
+        files_alloc += 64;
+    }
+    file_info_t* f = new_file_info(fi->fname, fi->fattrib);
+    if (!f) return false;
+    f->fsize = fi->fsize;
+    f->fdate = fi->fdate;
+    f->ftime = fi->ftime;
+    files[files_num++] = f;
+    return true;
+}
+
+static const char* ext(const char* s) {
+    const char* res = "";
+    for (const char* p = s; *p; ++p) {
+        if (*p == '.' && p != s) res = p + 1;
+    }
+    return res;
+}
+
+static int m_comp(const void* pe1, const void* pe2) {
+    const file_info_t* e1 = *((const file_info_t**)pe1);
+    const file_info_t* e2 = *((const file_info_t**)pe2);
+    int d = (e2->fattr & AM_DIR) - (e1->fattr & AM_DIR);
+    if (d) return d; // folders first
+    int by_name = strcmp(e1->name, e2->name);
+    sort_type_t t = files_owner->sort_type;
+    if (t <= BY_NAME_DESC) {
+        d = by_name;
+    } else if (t <= BY_EXT_DESC) {
+        d = strcmp(ext(e1->name), ext(e2->name));
+    } else if (t <= BY_SIZE_DESC) {
+        if (!(e1->fattr & AM_DIR)) d = e1->fsize < e2->fsize ? 1 : e1->fsize > e2->fsize ? -1 : 0;
+    } else {
+        d = e1->fdate - e2->fdate;
+        if (!d) d = e1->ftime - e2->ftime;
+    }
+    if (t & 1) d = -d; // _DESC
+    return d ? d : by_name;
+}
+
+/// TODO: use swap/psram
+// TODO: associations
+static void collect_files(file_panel_desc_t* p) {
+    if (files_owner == p) return; // already in RAM
+    m_cleanup();
+    DIR* pdir;
+    while (!(pdir = opendir(p->s_path->p))) { // the folder may be removed, use the nearest existing one
+        list_cleanup(p->marked);
+        if (!cut_name(p->s_path)) break;
+    }
+    files_owner = p;
+    if (!pdir) return;
+    FILINFO* fi = (FILINFO*)malloc(sizeof(FILINFO));
+    while (fi && f_readdir(pdir, fi) == FR_OK && fi->fname[0]) {
+        if (!m_add_file(fi)) {
+            files_truncated = true;
+            break;
+        }
+    }
+    free(fi);
+    closedir(pdir);
+    if (p->sort_type != BY_NOTHING && files_num > 1) {
+        qsort(files, files_num, sizeof(file_info_t*), m_comp);
+    }
+}
+
+static int parent_items(file_panel_desc_t* p) {
+    return p->s_path->size > 1 ? 1 : 0; // ".."
+}
+
+// returns 0 for ".." or for an item out of the list
+static file_info_t* get_item(file_panel_desc_t* p, int n) {
+    n -= parent_items(p);
+    return n >= 0 && n < files_num ? files[n] : 0;
+}
+
+static file_info_t* selected_file() {
+    collect_files(psp);
+    return get_item(psp, psp->sel);
+}
+
+// keep selected item in the list and on the screen
+static void normalize(file_panel_desc_t* p) {
+    int items = files_num + parent_items(p);
+    int rows = LAST_FILE_LINE_ON_PANEL_Y;
+    if (p->sel >= items) p->sel = items - 1;
+    if (p->sel < 0) p->sel = 0;
+    if (p->sel < p->top) p->top = p->sel - SCROLL_STEP + 1;
+    if (p->sel >= p->top + rows) p->top = p->sel - rows + SCROLL_STEP;
+    if (p->top > items - rows) p->top = items - rows;
+    if (p->top < 0) p->top = 0;
+}
+
+static void select_name(const char* name) {
+    collect_files(psp);
+    for (int i = 0; i < files_num; ++i) {
+        if (strcmp(files[i]->name, name) == 0) {
+            psp->sel = i + parent_items(psp);
+            return;
+        }
+    }
+}
+
+static node_t* find_marked(file_panel_desc_t* p, file_info_t* fp) {
+    node_t* i = p->marked->first;
+    while (i && strcmp(((file_info_t*)i->data)->name, fp->name)) i = i->next;
+    return i;
+}
+
+static void draw_item(file_panel_desc_t* p, int n) {
+    int width = p->width - 2;
+    file_info_t* fp = get_item(p, n);
+    char* name = fp ? fp->name : n < parent_items(p) ? ".." : "";
+    bool selected = p == psp && n == p->sel && *name;
+    if (selected) {
+        name_max_off = strlen(name) - width;
+        if (name_off > name_max_off) name_off = name_max_off;
+        if (name_off < 0) name_off = 0;
+        name += name_off;
+    }
+    bool is_marked = fp && find_marked(p, fp);
+    if (is_marked) {
+        cs.FOREGROUND_SELECTED_COLOR = 3;
+        cs.FOREGROUND_FIELD_COLOR = 6;
+        cs.HIGHLIGHTED_FIELD_COLOR = 14;
+    }
+    draw_label(pcs, p->left + 1, FIRST_FILE_LINE_ON_PANEL_Y + n - p->top, width, name, selected, !fp || (fp->fattr & AM_DIR));
+    if (is_marked) {
+        cs.FOREGROUND_SELECTED_COLOR = 0;
+        cs.FOREGROUND_FIELD_COLOR = 7;
+        cs.HIGHLIGHTED_FIELD_COLOR = 15;
+    }
+}
+
+static void draw_field(const char* txt, int x, int y) {
+    draw_text(txt, x, y, cs.FOREGROUND_FIELD_COLOR, cs.BACKGROUND_FIELD_COLOR);
+}
+
+static void draw_panel_bottom(file_panel_desc_t* p) {
+    int width = p->width;
+    __memset(line, 0xCD, width); // ═
+    line[0]         = 0xC8; // ╚
+    line[width - 1] = 0xBC; // ╝
+    line[width]     = 0;
+    draw_field(line, p->left, PANEL_LAST_Y);
+    file_info_t* fp = get_item(p, p->sel);
+    line[0] = 0;
+    if (files_truncated) {
+        snprintf(line, width - 1, " Low RAM: %d+ ", files_num);
+    } else if (p->marked->size) {
+        snprintf(line, width - 1, " Selected: %d ", (int)p->marked->size);
+    } else if (!fp) {
+        // nothing to show for ".."
+    } else if (fp->fattr & AM_DIR) {
+        snprintf(line, width - 1, " <DIR> ");
+    } else {
+        bool mb = fp->fsize > 100*1024*1024;
+        bool kb = !mb && fp->fsize > 100*1024;
+        unsigned sz = mb ? fp->fsize >> 20 : kb ? fp->fsize >> 10 : fp->fsize; // no __aeabi_llsr in API
+        snprintf(line, width - 1, " %u %c ", sz, mb ? 'M' : kb ? 'K' : 'B');
+    }
+    draw_field(line, p->left + ((width - (int)strlen(line)) >> 1), PANEL_LAST_Y);
+    int x = p->left + width - 1;
+    draw_field(p->top ? "^" : "\xBA", x, FIRST_FILE_LINE_ON_PANEL_Y);
+    draw_field(
+        p->top + LAST_FILE_LINE_ON_PANEL_Y < files_num + parent_items(p) ? "v" : "\xBA", x, LAST_FILE_LINE_ON_PANEL_Y
+    );
+}
+
+static void fill_panel(file_panel_desc_t* p) {
+    if (hidePannels || !p->width) return;
+    collect_files(p);
+    normalize(p);
+    snprintf(line, p->width - 3, "SD:%s", tail(p->s_path->p, p->width - 7));
+    draw_panel(pcs, p->left, 0, p->width, PANEL_LAST_Y + 1, line, 0);
+    for (int i = 0; i < LAST_FILE_LINE_ON_PANEL_Y; ++i) {
+        draw_item(p, p->top + i);
+    }
+    draw_panel_bottom(p);
+    if (p == psp) {
+        set_var(CD, psp->s_path->p);
+        draw_cmd_line();
+    }
+}
+
+static void redraw_panels() {
+    int left_width = (MAX_WIDTH * (psp == left_panel ? active_width : 4 - active_width)) >> 2;
+    left_panel->width = left_width;
+    right_panel->left = left_width;
+    right_panel->width = MAX_WIDTH - left_width;
+    fill_panel(psp == left_panel ? right_panel : left_panel);
+    fill_panel(psp); // should be the last one, to keep its list of files in RAM
+}
+
+static void reread_folders() {
+    m_cleanup();
+    redraw_panels();
+}
+
+static void redraw_window() {
+    reread_folders();
+    bottom_line();
+}
+
+// ---------------------------------------- navigation ----------------------------------------
+
+static void reset_long_name() {
+    name_tick = time_us_32() + 2000000;
+    if (name_off) {
+        name_off = 0;
+        draw_item(psp, psp->sel);
+    }
+}
+
+static void scroll_long_name() {
+    if (hidePannels || files_owner != psp || name_max_off <= 0) return;
+    uint32_t now = time_us_32();
+    if ((int32_t)(now - name_tick) < 0) return;
+    if (name_off >= name_max_off) {
+        reset_long_name();
+        return;
+    }
+    ++name_off;
+    name_tick = now + (name_off == name_max_off ? 3000000 : 150000);
+    draw_item(psp, psp->sel);
+}
+
+static void move_selection(int d) {
+    collect_files(psp);
+    int prev = psp->sel;
+    int top = psp->top;
+    psp->sel += d;
+    normalize(psp);
+    if (top != psp->top) {
+        fill_panel(psp);
+        return;
+    }
+    draw_item(psp, prev);
+    draw_item(psp, psp->sel);
+    draw_panel_bottom(psp);
+}
+
+static void folder_changed() {
+    list_cleanup(psp->marked);
+    m_cleanup();
+    psp->sel = psp->top = 0;
+}
+
+static void go_to_parent() {
+    string_t* s_name = new_string_cc(name_only(psp->s_path));
+    cut_name(psp->s_path);
+    folder_changed();
+    select_name(s_name->p);
+    delete_string(s_name);
+    fill_panel(psp);
+}
+
+static void switch_panel() {
+    psp = psp == left_panel ? right_panel : left_panel;
+    redraw_panels();
+}
+
+static void change_panel_width(uint8_t k) {
+    bool wider = (psp == left_panel) == (k == KEY_RIGHT);
+    if (wider) active_width = active_width == 4 ? 2 : active_width + 1;
+    else active_width = active_width == 1 ? 2 : active_width - 1;
+    redraw_panels();
+}
+
+static void m_mark() {
+    file_info_t* fp = selected_file();
+    if (fp) {
+        node_t* i = find_marked(psp, fp);
+        if (i) list_erase_node(psp->marked, i);
+        else if ((fp = new_file_info(fp->name, fp->fattr))) list_push_back(psp->marked, fp);
+    }
+    move_selection(1);
+}
+
+static void m_sort(uint8_t cmd) {
+    static const uint8_t types[] = { BY_NAME_ASC, BY_EXT_ASC, 0, BY_SIZE_ASC, BY_NOTHING, BY_DATE_ASC }; // F3 - F8
+    uint8_t t = types[cmd - 2];
+    file_info_t* fp = selected_file();
+    string_t* s_name = new_string_cc(fp ? fp->name : "");
+    psp->sort_type = psp->sort_type != t ? t : t == BY_NOTHING ? BY_NAME_ASC : t + 1; // second time - _DESC
+    m_cleanup();
+    select_name(s_name->p);
+    delete_string(s_name);
+    fill_panel(psp);
+}
+
+// ---------------------------------------- files operations ----------------------------------------
+
+typedef FRESULT (*file_op_t)(const char* path, const char* dest, bool is_dir);
+
+// returns true if user wants to cancel the operation
+static bool progress(const char* path) {
+    draw_label(pcs, 0, CMD_Y_POS, MAX_WIDTH, tail((char*)path, MAX_WIDTH), false, false);
+    return getch_now() == CHAR_CODE_ESC;
+}
+
+static FRESULT for_each_file(const char* path, const char* dest, file_op_t op) {
+    DIR* pdir = opendir(path);
+    if (!pdir) return FR_NO_PATH;
+    FRESULT res = FR_NOT_ENOUGH_CORE;
+    FILINFO* fi = (FILINFO*)malloc(sizeof(FILINFO));
     string_t* s_path = new_string_v();
     string_t* s_dest = new_string_v();
-    construct_full_name_s(s_path, psp->s_path, fp->s_name);
-    construct_full_name_s(s_dest, dsp->s_path, fp->s_name);
-    FRESULT result = fp->fattr & AM_DIR ? m_copy_recursive(s_path->p, s_dest->p) : m_copy(s_path->p, s_dest->p);
+    while (fi && (res = f_readdir(pdir, fi)) == FR_OK && fi->fname[0]) {
+        construct_full_name(s_path, path, fi->fname);
+        construct_full_name(s_dest, dest, fi->fname);
+        res = op(s_path->p, s_dest->p, fi->fattrib & AM_DIR);
+        if (res != FR_OK) break;
+    }
     delete_string(s_dest);
     delete_string(s_path);
-    return result;
+    free(fi);
+    closedir(pdir);
+    return res;
+}
+
+static FRESULT m_delete(const char* path, const char* dest, bool is_dir) {
+    if (progress(path)) return FR_TIMEOUT;
+    FRESULT res = is_dir ? for_each_file(path, dest, m_delete) : FR_OK;
+    return res == FR_OK ? f_unlink(path) : res;
+}
+
+static FRESULT m_copy(const char* path, const char* dest, bool is_dir) {
+    if (progress(path)) return FR_TIMEOUT;
+    if (is_dir) {
+        FRESULT res = f_mkdir(dest);
+        return res == FR_OK ? for_each_file(path, dest, m_copy) : res;
+    }
+    UINT sz = xPortGetFreeHeapSize() > MIN_FREE_HEAP * 2 ? 4096 : 512;
+    FIL* f1 = (FIL*)malloc(sizeof(FIL) * 2 + sz);
+    if (!f1) return FR_NOT_ENOUGH_CORE;
+    FIL* f2 = f1 + 1;
+    uint8_t* buff = (uint8_t*)(f2 + 1);
+    FRESULT res = f_open(f1, path, FA_READ);
+    if (res != FR_OK) goto e1;
+    if (f_open(f2, dest, FA_READ) == FR_OK) { // the same file may have several names, so compare its clusters
+        bool same = f1->obj.sclust && f1->obj.sclust == f2->obj.sclust;
+        f_close(f2);
+        if (same) {
+            res = FR_EXIST;
+            goto e2;
+        }
+    }
+    res = f_open(f2, dest, FA_WRITE | FA_CREATE_ALWAYS);
+    if (res != FR_OK) goto e2;
+    UINT br, bw;
+    do {
+        res = f_read(f1, buff, sz, &br);
+        if (res != FR_OK) break;
+        res = f_write(f2, buff, br, &bw);
+        if (res == FR_OK && bw != br) res = FR_DENIED; // no more space
+        if (res == FR_OK && getch_now() == CHAR_CODE_ESC) res = FR_TIMEOUT;
+    } while (res == FR_OK && br == sz);
+    {
+        FRESULT r = f_close(f2);
+        if (res == FR_OK) res = r;
+    }
+    if (res != FR_OK) f_unlink(dest); // do not leave a part of the file
+e2:
+    f_close(f1);
+e1:
+    free(f1);
+    return res;
+}
+
+static FRESULT m_move(const char* path, const char* dest, bool is_dir) {
+    return f_rename(path, dest);
+}
+
+static bool is_dir(const char* path) {
+    DIR* d = opendir(path);
+    closedir(d);
+    return d;
+}
+
+// is the path placed somewhere in the folder (or the same)?
+static bool is_inside(const char* path, const char* folder) {
+    DIR* d = opendir(folder);
+    if (!d) return false;
+    DWORD sclust = d->obj.sclust;
+    closedir(d);
+    bool res = false;
+    string_t* s = new_string_cc(path);
+    do {
+        d = opendir(s->p);
+        if (d) {
+            res = d->obj.sclust == sclust;
+            closedir(d);
+        }
+    } while (!res && cut_name(s));
+    delete_string(s);
+    return res;
+}
+
+// apply the operation to all of marked files, or to the selected one (if nothing is marked)
+static void process_files(file_op_t op, const char* title, file_panel_desc_t* dsp) {
+    if (hidePannels) return;
+    size_t cnt = psp->marked->size;
+    file_info_t* fp = selected_file();
+    if (!cnt && !fp) {
+        no_selected_file();
+        return;
+    }
+    string_t* s_path = new_string_v();
+    string_t* s_to = new_string_v();
+    string_t* s_dest = new_string_cc(dsp ? dsp->s_path->p : "");
+    char t[48];
+    bool confirmed;
+    if (cnt) snprintf(t, sizeof(t), "%s %d files%s", title, (int)cnt, dsp ? " to" : "?");
+    else snprintf(t, sizeof(t), "%s %s%s", title, fp->fattr & AM_DIR ? "folder" : "file", dsp ? " to" : ":");
+    if (dsp) {
+        if (!cnt) add_name(s_dest, fp->name);
+        confirmed = edit_name(t, s_dest);
+    } else {
+        string_replace_cs(s_path, t);
+        if (!cnt) {
+            string_push_back_c(s_path, ' ');
+            string_push_back_cc(s_path, fp->name);
+        }
+        confirmed = m_prompt(s_path->p);
+    }
+    if (confirmed) {
+        bool to_folder = cnt || ends_with_slash(s_dest) || (dsp && !(fp->fattr & AM_DIR) && is_dir(s_dest->p));
+        node_t* i = psp->marked->first;
+        do {
+            if (i) fp = (file_info_t*)i->data;
+            construct_full_name(s_path, psp->s_path->p, fp->name);
+            string_replace_ss(s_to, s_dest);
+            if (to_folder) add_name(s_to, fp->name);
+            bool folder = fp->fattr & AM_DIR;
+            FRESULT res = dsp && folder && is_inside(s_to->p, s_path->p) ? FR_INVALID_NAME : op(s_path->p, s_to->p, folder);
+            if (res != FR_OK) {
+                snprintf(t, sizeof(t), "%s - failed:", title);
+                m_error(t, s_path->p, res);
+                break;
+            }
+            if (i) {
+                node_t* next = i->next;
+                list_erase_node(psp->marked, i);
+                i = next;
+            }
+        } while (i);
+        m_cleanup();
+        if (dsp == psp) select_name(name_only(s_to));
+    }
+    delete_string(s_dest);
+    delete_string(s_to);
+    delete_string(s_path);
+    redraw_window();
+}
+
+static file_panel_desc_t* other_panel() {
+    return psp == left_panel ? right_panel : left_panel;
+}
+
+static void m_delete_file(uint8_t cmd) {
+    process_files(m_delete, "Remove", 0);
 }
 
 static void m_copy_file(uint8_t cmd) {
-    if (hidePannels) return;
-    size_t mselsz = psp->selected_files_lst->size;
-    file_info_t* fp = !mselsz ? selected_file(psp, true) : 0;
-    if (!mselsz && !fp) {
-       no_selected_file();
-       return;
-    }
-    file_panel_desc_t* dsp = psp == left_panel ? right_panel : left_panel;
-    string_t* s_path = new_string_cc("Copy ");
-    if (mselsz) {
-        char mselsz_s[16];
-        snprintf(mselsz_s, 16, "%d", mselsz);
-        string_push_back_cc(s_path, mselsz_s);
-        string_push_back_cc(s_path, " files to '");
-    } else {
-        string_push_back_c(s_path, '\'');
-        string_push_back_cs(s_path, fp->s_name);
-        string_push_back_cc(s_path, fp->fattr & AM_DIR ? "' folder to '" : "' file to '");
-    }
-    string_push_back_cs(s_path, dsp->s_path);
-    string_push_back_cc(s_path, "'?");
-    if (m_prompt(s_path->p)) { // TODO: ask name?
-        FRESULT result;
-        if (mselsz) {
-            list_t* lst = psp->selected_files_lst;
-            node_t* i = lst->last;
-            while(i) {
-                node_t* prev = i->prev;
-                if ( i->data ) {
-                    result = m_copy_file_impl(i->data);
-                    gouta(".");
-                    if (result != FR_OK) break;
-                    list_erase_node(lst, i);
-                }
-                i = prev;
-            }
-        } else {
-            result = m_copy_file_impl(fp);
-        }
-        if (result != FR_OK) {
-            size_t width = MAX_WIDTH > 60 ? 60 : 40;
-            size_t x = (MAX_WIDTH - width) >> 1;
-            snprintf(line, width - 2, "FRESULT: %d", result);
-            const line_t lns[3] = {
-                { -1, "Unable to copy selected item(s)!" },
-                { -1, s_path->p },
-                { -1, line }
-            };
-            const lines_t lines = { 3, 2, lns };
-            draw_box(pcs, x, 7, width, 10, "Error", &lines);
-            sleep_ms(2500);
-        }
-    }
-    delete_string(s_path);
-    redraw_window();
+    process_files(m_copy, "Copy", (mods & MOD_SHIFT) ? psp : other_panel());
 }
 
-static void turn_usb_off(uint8_t cmd);
-static void turn_usb_on(uint8_t cmd);
-
-static void mark_to_exit(uint8_t cmd) {
-    FIL f;
-    UINT bw;
-    f_open(&f, "/.firmware", FA_WRITE | FA_CREATE_ALWAYS);
-    f_write(&f, "F10", 3, &bw);
-    f_close(&f);
-    mark_to_exit_flag = true;
-    reboot_requested = true;
-}
-
-static void m_info(uint8_t cmd) {
-    if (hidePannels) return;
-    line_t plns[2] = {
-        { 1, " It is Murmulator OS Commander" },
-        { 1, "tba" }
-    };
-    lines_t lines = { 2, 0, plns };
-    draw_box(pcs, 5, 2, MAX_WIDTH - 15, MAX_HEIGHT - 6, "Help", &lines);
-    nespad_state_delay = DPAD_STATE_DELAY;
-    char c = 0;
-    while(c != CHAR_CODE_ESC && c != CHAR_CODE_ENTER) {
-        if (is_dendy_joystick) {
-            if (is_dendy_joystick) nespad_read();
-            if (nespad_state && !(nespad_state & DPAD_START) && !(nespad_state & DPAD_SELECT)) {
-                nespad_state_delay = DPAD_STATE_DELAY;
-                break;
-            }
-        }
-        c = getch_now();
-    }
-    redraw_window();
+static void m_move_file(uint8_t cmd) {
+    process_files(m_move, "Move", (mods & MOD_SHIFT) ? psp : other_panel());
 }
 
 static void m_mk_dir(uint8_t cmd) {
     if (hidePannels) return;
     string_t* s_dir = new_string_v();
     construct_full_name(s_dir, psp->s_path->p, "");
-    int ox = graphics_con_x();
-    int oy = graphics_con_y();
-    int x = 4 + s_dir->size;
-    int y = MAX_HEIGHT / 2 - 1;
-    int width = MAX_WIDTH - 8;
-    graphics_set_con_pos(x, y);
-    draw_panel(pcs, 2, y - 2, width + 4, 5, "DIR NAME", 0);
-    draw_label(pcs, 4, y, width, s_dir->p, true, true);
-    while(1) {
-        char c = getch();
-        if (c == CHAR_CODE_ESC) {
-            scan_code_cleanup();
-            redraw_window();
-            return;
-        }
-        if (c == CHAR_CODE_BS) {
-            scan_code_cleanup();
-            if (!s_dir->size) {
-                blimp(10, 5);
-                continue;
-            }
-            graphics_set_con_pos(--x, y);
-            string_resize(s_dir, s_dir->size - 1);
-            draw_label(pcs, 4, y, width, s_dir->p, true, true);
-        }
-        if (c == CHAR_CODE_ENTER) {
-            break;
-        }
-        uint8_t sc = (uint8_t)lastCleanableScanCode;
-        scan_code_cleanup();
-        if (!sc || sc >= 0x80) continue;
-       // char c = scan_code_2_cp866[sc]; // TODO: shift, caps lock, alt, rus...
-        if (!c) continue;
-        if (s_dir->size >= width) {
-            blimp(10, 5);
-            continue;
-        }
-        string_push_back_c(s_dir, c);
-        graphics_set_con_pos(++x, y);
-        draw_label(pcs, 4, y, width, s_dir->p, true, true);
+    if (edit_name("DIR NAME", s_dir)) {
+        FRESULT res = f_mkdir(s_dir->p);
+        if (res != FR_OK) m_error("Unable to create folder:", s_dir->p, res);
+        m_cleanup();
+        select_name(name_only(s_dir));
     }
-    if (s_dir->size) {
-        f_mkdir(s_dir->p);
-    }
-    graphics_set_con_pos(ox, oy);
-    scan_code_cleanup();
+    delete_string(s_dir);
     redraw_window();
 }
 
-static FRESULT m_move_file_impl(file_info_t* fp) {
-    file_panel_desc_t* dsp = psp == left_panel ? right_panel : left_panel;
-    string_t* s_path = new_string_v();
-    string_t* s_dest = new_string_v();
-    construct_full_name_s(s_path, psp->s_path, fp->s_name);
-    construct_full_name_s(s_dest, dsp->s_path, fp->s_name);
-    FRESULT result = f_rename(s_path->p, s_dest->p);
-    delete_string(s_dest);
-    delete_string(s_path);
-    return result;
+// ---------------------------------------- commands ----------------------------------------
+
+static void restore_console() {
+    op_console(ctx, f_read, FA_READ);
+    cmd_rows = 0;
 }
 
-static void m_move_file(uint8_t cmd) {
-    if (hidePannels) return;
-    size_t mselsz = psp->selected_files_lst->size;
-    file_info_t* fp = !mselsz ? selected_file(psp, true) : 0;
-    if (!mselsz && !fp) {
-       no_selected_file();
-       return;
-    }
-    file_panel_desc_t* dsp = psp == left_panel ? right_panel : left_panel;
-    string_t* s_path = new_string_cc("Move ");
-    if (mselsz) {
-        char mselsz_s[16];
-        snprintf(mselsz_s, 16, "%d", mselsz);
-        string_push_back_cc(s_path, mselsz_s);
-        string_push_back_cc(s_path, " files to '");
-    } else {
-        string_push_back_c(s_path, '\'');
-        string_push_back_cs(s_path, fp->s_name);
-        string_push_back_cc(s_path, fp->fattr & AM_DIR ? "' folder to '" : "' file to '");
-    }
-    string_push_back_cs(s_path, dsp->s_path);
-    string_push_back_cc(s_path, "'?");
-    if (m_prompt(s_path->p)) { // TODO: ask name
-        FRESULT result;
-        if (mselsz) {
-            list_t* lst = psp->selected_files_lst;
-            node_t* i = lst->last;
-            while(i) {
-                node_t* prev = i->prev;
-                if ( i->data ) {
-                    result = m_move_file_impl(i->data);
-                    gouta(".");
-                    if (result != FR_OK) break;
-                    list_erase_node(lst, i);
-                }
-                i = prev;
-            }
-        } else {
-            result = m_move_file_impl(fp);
-        }
-        if (result != FR_OK) {
-            size_t width = MAX_WIDTH > 60 ? 60 : 40;
-            size_t x = (MAX_WIDTH - width) >> 1;
-            snprintf(line, width - 2, "FRESULT: %d", result);
-            const line_t lns[3] = {
-                { -1, "Unable to move selected item!" },
-                { -1, s_path->p },
-                { -1, line }
-            };
-            const lines_t lines = { 3, 2, lns };
-            draw_box(pcs, x, 7, width, 10, "Error", &lines);
-            sleep_ms(2500);
-        }
-    }
-    delete_string(s_path);
-    redraw_window();
-}
-
-static void m_ext_common(file_info_t* fp) {
-    if (psp->s_path->size > 1)
-        string_push_back_cs(s_cmd, psp->s_path);
-    string_push_back_c(s_cmd, '/');
-    string_push_back_cs(s_cmd, fp->s_name);
-    string_push_back_c(s_cmd, '"');
-    mark_to_exit_flag = cmd_enter(get_cmd_ctx());
-}
-
-static void m_view(uint8_t nu) {
-    if (hidePannels) return;
-    file_info_t* fp = selected_file(psp, true);
-    if (!fp) return; // warn?
-    if (fp->fattr & AM_DIR) {
-        enter_pressed();
+// It is drawn over the screen (not printed to the console), so it is not a part of the saved console.
+// There is one line for it under the panels, but it may use more lines, when panels are hidden.
+static void draw_cmd_line() {
+    char* cd = get_ctx_var(ctx, CD);
+    if (!cd) cd = "NULL";
+    uint32_t cdl = strlen(cd) + 2;
+    uint32_t total = cdl + 2 + s_cmd->size; // [cd]> cmd
+    uint32_t rows = 1;
+    while (hidePannels && rows * MAX_WIDTH <= total && rows <= CMD_Y_POS) ++rows;
+    if (rows < cmd_rows) {
+        restore_console(); // some lines are not required for now
+        bottom_line(); // it will return there
         return;
     }
-    string_replace_cs(s_cmd, "mcview \"");
-    m_ext_common(fp);
-}
-
-static void m_edit(uint8_t nu) {
-    if (hidePannels) return;
-    file_info_t* fp = selected_file(psp, true);
-    if (!fp) return; // warn?
-    if (fp->fattr & AM_DIR) {
-        enter_pressed();
-        return;
-    }
-    string_replace_cs(s_cmd, "mcedit \"");
-    m_ext_common(fp);
-}
-
-static void m_sort_by_name(uint8_t n) {
-    if (psp->sort_type != BY_NAME_ASC) psp->sort_type = BY_NAME_ASC;
-    else if (psp->sort_type == BY_NAME_ASC) psp->sort_type = BY_NAME_DESC;
-    else psp->sort_type = BY_NAME_ASC;
-    fill_panel(psp);
-}
-static void m_sort_by_ext(uint8_t n) {
-    if (psp->sort_type != BY_EXT_ASC) psp->sort_type = BY_EXT_ASC;
-    else if (psp->sort_type == BY_EXT_ASC) psp->sort_type = BY_EXT_DESC;
-    else psp->sort_type = BY_EXT_ASC;
-    fill_panel(psp);
-}
-static void m_sort_by_size(uint8_t n) {
-    if (psp->sort_type != BY_SIZE_ASC) psp->sort_type = BY_SIZE_ASC;
-    else if (psp->sort_type == BY_SIZE_ASC) psp->sort_type = BY_SIZE_DESC;
-    else psp->sort_type = BY_SIZE_ASC;
-    fill_panel(psp);
-}
-static void m_sort_by_nothing(uint8_t n) {
-    if (psp->sort_type != BY_NOTHING) psp->sort_type = BY_NOTHING;
-    else psp->sort_type = BY_NAME_ASC;
-    fill_panel(psp);
-}
-static void m_sort_by_date(uint8_t n) {
-    if (psp->sort_type != BY_DATE_ASC) psp->sort_type = BY_DATE_ASC;
-    else if (psp->sort_type == BY_DATE_ASC) psp->sort_type = BY_DATE_DESC;
-    else psp->sort_type = BY_DATE_ASC;
-    fill_panel(psp);
-}
-
-static fn_1_12_tbl_t fn_1_12_tbl = {
-    ' ', '1', " Help ", m_info,
-    ' ', '2', "      ", do_nothing,
-    ' ', '3', " View ", m_view,
-    ' ', '4', " Edit ", m_edit,
-    ' ', '5', " Copy ", m_copy_file,
-    ' ', '6', " Move ", m_move_file,
-    ' ', '7', " MkDir", m_mk_dir,
-    ' ', '8', " Del  ", m_delete_file,
-    ' ', '9', "      ", do_nothing,
-    '1', '0', " Exit ", mark_to_exit,
-    '1', '1', "      ", do_nothing,
-    '1', '2', "      ", do_nothing
-};
-
-static fn_1_12_tbl_t fn_1_12_tbl_alt = {
-    ' ', '1', "      ", do_nothing,
-    ' ', '2', "      ", do_nothing,
-    ' ', '3', " View ", m_view,
-    ' ', '4', " Edit ", m_edit,
-    ' ', '5', " Copy ", m_copy_file,
-    ' ', '6', " Move ", m_move_file,
-    ' ', '7', "      ", do_nothing,
-    ' ', '8', " Del  ", m_delete_file,
-    ' ', '9', "      ", do_nothing,
-    '1', '0', " USB  ", turn_usb_on,
-    '1', '1', "      ", do_nothing,
-    '1', '2', "      ", do_nothing
-};
-
-static fn_1_12_tbl_t fn_1_12_tbl_ctrl = {
-    ' ', '1', "      ", do_nothing,
-    ' ', '2', "      ", do_nothing,
-    ' ', '3', " Name ", m_sort_by_name,
-    ' ', '4', " Ext  ", m_sort_by_ext,
-    ' ', '5', "      ", do_nothing,
-    ' ', '6', " Size ", m_sort_by_size,
-    ' ', '7', " Usrot", m_sort_by_nothing,
-    ' ', '8', " Date ", m_sort_by_date,
-    ' ', '9', "      ", do_nothing,
-    '1', '0', "      ", do_nothing,
-    '1', '1', "      ", do_nothing,
-    '1', '2', "      ", do_nothing
-};
-
-static void usb_detached_handler() {
-    redraw_window();
-}
-
-static void turn_usb_off(uint8_t cmd) {
-    if (tud_msc_ejected()) return;
-    usb_driver(false);
-    redraw_window();
-}
-
-static void turn_usb_on(uint8_t nu) {
-    if (!tud_msc_ejected()) return;
-    usb_driver(true);
-}
-
-static inline fn_1_12_tbl_t* actual_fn_1_12_tbl() {
-    const fn_1_12_tbl_t * ptbl = &fn_1_12_tbl;
-    if (altPressed) {
-        ptbl = &fn_1_12_tbl_alt;
-    } else if (ctrlPressed) {
-        ptbl = &fn_1_12_tbl_ctrl;
-    }
-    return ptbl;
-}
-
-static void draw_fn_btn(fn_1_12_tbl_rec_t* prec, int left, int top) {
-    char line[10];
-    snprintf(line, 10, "       ");
-    // 1, 2, 3... button mark
-    if (MAX_WIDTH < 80) {
-        line[0] = prec->mark;
-    } else {
-        line[0] = prec->pre_mark;
-        line[1] = prec->mark;
-    }
-    draw_text(line, left, top, pcs->FOREGROUND_F1_12_COLOR, pcs->BACKGROUND_F1_12_COLOR);
-    // button
-    snprintf(line, 10, MAX_WIDTH < 100 ? prec->name + 1 : prec->name);
-    draw_text(line, left + (MAX_WIDTH < 80 ? 1 : 2), top, pcs->FOREGROUND_F_BTN_COLOR, pcs->BACKGROUND_F_BTN_COLOR);
-}
-
-static void bottom_line() {
-    if (tud_msc_ejected()) {
-        if (fn_1_12_tbl_alt[9].action != turn_usb_on) {
-            // Alt + F10 no more actions
-            sprintf(fn_1_12_tbl_alt[9].name, " USB  ");
-            fn_1_12_tbl_alt[9].action = turn_usb_on;
-        }
-    } else {
-        if (fn_1_12_tbl_alt[9].action != turn_usb_off) {
-            // Alt + F10 - force unmount usb
-            snprintf(fn_1_12_tbl_alt[9].name, BTN_WIDTH, " UnUSB ");
-            fn_1_12_tbl_alt[9].action = turn_usb_off;
+    cmd_rows = rows;
+    uint32_t y = CMD_Y_POS - rows + 1;
+    uint32_t x = 0;
+    uint32_t cells = rows * MAX_WIDTH;
+    uint32_t n = total < cells ? 0 : total - cells + 1; // the end of line and cursor should be visible
+    uint8_t color = 13;
+    char t[2] = { n ? '<' : '[', 0 };
+    for (; cells; --cells) {
+        draw_text(t, x, y, color, cs.BACKGROUND_CMD_COLOR);
+        if (n == total) graphics_set_con_pos(x, y);
+        ++n;
+        t[0] = n < cdl - 1 ? cd[n - 1] : n < cdl ? ']' : n == cdl ? '>' : n < cdl + 2 || n >= total ? ' ' : s_cmd->p[n - cdl - 2];
+        if (n >= cdl) color = cs.FOREGROUND_CMD_COLOR;
+        if (++x == MAX_WIDTH) {
+            x = 0;
+            ++y;
         }
     }
-    int i = 0;
-    int width = BTN_WIDTH;
-    if (MAX_WIDTH < 100) {
-        --width;
-    }
-    if (MAX_WIDTH < 80) {
-        width -= 2;
-    }
-    for (; i < BTNS_COUNT && (i + 1) * width < MAX_WIDTH; ++i) {
-        const fn_1_12_tbl_rec_t* rec = &(*actual_fn_1_12_tbl())[i];
-        draw_fn_btn(rec, i * width, F_BTN_Y_POS);
-    }
-    i = i * width;
-    for (; i < MAX_WIDTH; ++i) {
-        draw_text(" ", i, F_BTN_Y_POS, pcs->FOREGROUND_F1_12_COLOR, pcs->BACKGROUND_F1_12_COLOR);
-    }
-    draw_cmd_line();
+    graphics_set_con_color(cs.FOREGROUND_CMD_COLOR, cs.BACKGROUND_CMD_COLOR);
 }
 
-static void redraw_window() {
-    m_window();
-    fill_panel(left_panel);
-    fill_panel(right_panel);
-    bottom_line();
-}
-
-inline static bool m_opendir(
-	DIR* dp,			/* Pointer to directory object to create */
-	const TCHAR* path	/* Pointer to the directory path */
-) {
-    if (f_opendir(dp, path) != FR_OK) {
-        const line_t lns[1] = {
-            { -1, "It is not a folder!" }
-        };
-        const lines_t lines = { 1, 4, lns };
-        draw_box(pcs, (MAX_WIDTH - 60) / 2, 7, 60, 10, "Warning", &lines);
-        vTaskDelay(1500);
-        left_panel->indexes[0].selected_file_idx = FIRST_FILE_LINE_ON_PANEL_Y;
-        right_panel->indexes[0].selected_file_idx = FIRST_FILE_LINE_ON_PANEL_Y;
-        string_replace_cs(left_panel->s_path, "/");
-        string_replace_cs(right_panel->s_path, "/");
-        left_panel->level = 0;
-        right_panel->level = 0;
-        redraw_window();
-        return false;
-    }
-    return true;
-}
-
-inline static void m_add_file(FILINFO* fi) {
-    array_push_back(files_info_arr, new_file_info(fi));
-}
-
-static void draw_cmd_line(void) {
-    for (size_t i = 0; i < MAX_WIDTH; ++i) {
-        draw_text(" ", i, CMD_Y_POS, pcs->FOREGROUND_CMD_COLOR, pcs->BACKGROUND_CMD_COLOR);
+// print it to the console
+static void echo_cmd_line() {
+    for (uint32_t i = 0; i < MAX_WIDTH; ++i) {
+        draw_text(" ", i, CMD_Y_POS, cs.FOREGROUND_CMD_COLOR, cs.BACKGROUND_CMD_COLOR);
     }
     graphics_set_con_pos(0, CMD_Y_POS);
     graphics_set_con_color(13, 0);
     FIL* e = get_stderr(); // TODO: direct draw?
-    const char* cd = get_ctx_var(get_cmd_ctx(), CD);
+    char* cd = get_ctx_var(ctx, CD);
     fprintf(e, "[%s]", cd ? cd : "NULL");
-    graphics_set_con_color(7, 0);
-    fprintf(e, "> %s", s_cmd->p ? s_cmd->p : "NULL");
-    graphics_set_con_color(pcs->FOREGROUND_CMD_COLOR, pcs->BACKGROUND_CMD_COLOR);
+    graphics_set_con_color(cs.FOREGROUND_CMD_COLOR, cs.BACKGROUND_CMD_COLOR);
+    fprintf(e, "> %s\n", s_cmd->p);
 }
 
-static int m_comp_bna(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    return strcmp(e1->s_name->p, e2->s_name->p);
-}
-
-static int m_comp_bnd(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    return strcmp(e2->s_name->p, e1->s_name->p);
-}
-
-inline static char* ext(string_t* s) {
-    for (int i = s->size - 1; i > 0; --i) {
-        if (s->p[i] == '.') {
-            return s->p + i + 1;
-        }
-    }
-    return "";
-}
-
-static int m_comp_bea(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    return strcmp(ext(e1->s_name), ext(e2->s_name));
-}
-
-static int m_comp_bed(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    return strcmp(ext(e2->s_name), ext(e1->s_name));
-}
-
-static int m_comp_bsa(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    if ((e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) {
-        return strcmp(e1->s_name->p, e2->s_name->p);
-    }
-    if (e1->fsize > e2->fsize) return -1;
-    if (e1->fsize < e2->fsize) return 1;
-    return strcmp(e1->s_name->p, e2->s_name->p);
-}
-
-static int m_comp_bsd(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    if ((e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) {
-        return strcmp(e1->s_name->p, e2->s_name->p);
-    }
-    if (e1->fsize > e2->fsize) return 1;
-    if (e1->fsize < e2->fsize) return -1;
-    return strcmp(e1->s_name->p, e2->s_name->p);
-}
-
-static int m_comp_bda(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    if (e1->fdate > e2->fdate) return 1;
-    if (e1->fdate < e2->fdate) return -1;
-    if (e1->ftime > e2->ftime) return 1;
-    if (e1->ftime < e2->ftime) return -1;
-    return strcmp(e1->s_name->p, e2->s_name->p);
-}
-
-static int m_comp_bdd(const void* pe1, const void* pe2) {
-    file_info_t* e1 = *((file_info_t**)pe1);
-    file_info_t* e2 = *((file_info_t**)pe2);
-    if ((e1->fattr & AM_DIR) && !(e2->fattr & AM_DIR)) return -1;
-    if (!(e1->fattr & AM_DIR) && (e2->fattr & AM_DIR)) return 1;
-    if (e2->fdate > e1->fdate) return 1;
-    if (e2->fdate < e1->fdate) return -1;
-    if (e2->ftime > e1->ftime) return 1;
-    if (e2->ftime < e1->ftime) return -1;
-    return strcmp(e1->s_name->p, e2->s_name->p);
-}
-
-/// TODO: use swap/psram
-// TODO: associations
-static void collect_files(file_panel_desc_t* p) {
-    static __compar_fn_t comp_fn[] = {
-        m_comp_bna,
-        m_comp_bnd,
-        m_comp_bea,
-        m_comp_bed,
-        m_comp_bsa,
-        m_comp_bsd,
-        m_comp_bda,
-        m_comp_bdd,
-    };
-    m_cleanup();
-    DIR* pdir = (DIR*)malloc(sizeof(DIR));
-    if (!m_opendir(pdir, p->s_path->p)) {
-        free(pdir);
-        return;
-    }
-    FILINFO* pfileInfo = (FILINFO*)malloc(sizeof(FILINFO));
-    while(f_readdir(pdir, pfileInfo) == FR_OK && pfileInfo->fname[0] != '\0') {
-        m_add_file(pfileInfo);
-    }
-    free(pfileInfo);
-    f_closedir(pdir);
-    free(pdir);
-    if (p->sort_type != BY_NOTHING) {
-        qsort(files_info_arr->p, files_info_arr->size, sizeof(void*), comp_fn[p->sort_type]);
-    }
-}
-
-static void construct_full_name_s(string_t* dst, const string_t* folder, const string_t* file) {
-    if (folder && folder->size > 1) {
-        string_replace_ss(dst, folder);
-    } else {
-        string_resize(dst, 0);
-    }
-    string_push_back_c(dst, '/');
-    string_push_back_cs(dst, file);
-}
-
-static void construct_full_name(string_t* dst, const char* folder, const char* file) {
-    if (folder && strlen(folder) > 1) {
-        string_replace_cs(dst, folder);
-    } else {
-        string_resize(dst, 0);
-    }
-    string_push_back_c(dst, '/');
-    string_push_back_cc(dst, file);
-}
-
-static bool is_file_selected(file_panel_desc_t* p, file_info_t* fp) {
-    list_t* lst = psp->selected_files_lst;
-    node_t* i = lst->last;
-    while(i) {
-        node_t* prev = i->prev;
-        if ( i->data && 0 == strcmp(((file_info_t*)i->data)->s_name->p, fp->s_name->p) ) {
-            return true;
-        }
-        i = prev;
-    }
-    return false;
-}
-
-static void fill_panel(file_panel_desc_t* p) {
-    if (hidePannels) return;
-    collect_files(p);
-    indexes_t* pp = &p->indexes[p->level];
-    /* TODO:
-    if (p->files_number < pp->start_file_offset) {
-        pp->start_file_offset = p->files_number - 1;
-        pp->selected_file_idx = p->files_number;
-    }
-    if (p->files_number < pp->start_file_offset + pp->selected_file_idx) {
-        pp->selected_file_idx = p->files_number - pp->start_file_offset;
-    }*/
-    if (pp->selected_file_idx < FIRST_FILE_LINE_ON_PANEL_Y) {
-        pp->selected_file_idx = FIRST_FILE_LINE_ON_PANEL_Y;
-    }
-    // TODO: selected should not be out of pannel
-//    if (pp->selected_file_idx - pp->start_file_offset > LAST_FILE_LINE_ON_PANEL_Y - FIRST_FILE_LINE_ON_PANEL_Y) {
-//        pp->selected_file_idx = pp->start_file_offset + FIRST_FILE_LINE_ON_PANEL_Y; // TODO: test it
-//    }
-    if (pp->start_file_offset < 0) {
-        pp->start_file_offset = 0;
-    }
-    int y = 1;
-    p->files_number = 0;
-    int start_file_offset = pp->start_file_offset;
-    int selected_file_idx = pp->selected_file_idx;
-    int width = p->width;
-    if (start_file_offset == 0 && p->s_path->size > 1) {
-        draw_label(pcs, p->left + 1, y, width - 2, "..", p == psp && selected_file_idx == y, true);
-        y++;
-        p->files_number++;
-    }
-    size_t mselsz = p->selected_files_lst->size;
-    for(int fn = 0; fn < files_info_arr->size; ++ fn) {
-        file_info_t* fp = array_get_at(files_info_arr, fn);
-        if (start_file_offset <= p->files_number && y <= LAST_FILE_LINE_ON_PANEL_Y) {
-            char* filename = fp->s_name->p;
-            snprintf(line, MAX_WIDTH >> 1, "%s/%s", p->s_path->p, filename);
-            bool selected = p == psp && selected_file_idx == y;
-            if ( mselsz && is_file_selected(p, fp) ) {
-                uint8_t fsc = pcs->FOREGROUND_SELECTED_COLOR;
-                uint8_t hfc = pcs->HIGHLIGHTED_FIELD_COLOR;
-                uint8_t ffc = pcs->FOREGROUND_FIELD_COLOR;
-                pcs->FOREGROUND_SELECTED_COLOR = 3;
-                pcs->FOREGROUND_FIELD_COLOR = 6;
-                pcs->HIGHLIGHTED_FIELD_COLOR = 14;
-                draw_label(pcs, p->left + 1, y, width - 2, filename, selected, fp->fattr & AM_DIR);
-                pcs->FOREGROUND_FIELD_COLOR = ffc;
-                pcs->HIGHLIGHTED_FIELD_COLOR = hfc;
-                pcs->FOREGROUND_SELECTED_COLOR = fsc;
-            } else {
-                draw_label(pcs, p->left + 1, y, width - 2, filename, selected, fp->fattr & AM_DIR);
-            }
-            y++;
-        }
-        p->files_number++;
-    }
-    for (; y <= LAST_FILE_LINE_ON_PANEL_Y; ++y) {
-        draw_label(pcs, p->left + 1, y, p->width - 2, "", false, false);
-    }
-    file_info_t* fp = selected_file(p, false);
-    if (fp) {
-        // redraw bottom line
-        for(int i = 1; i < width - 1; ++i) {
-            line[i] = 0xCD; // ═
-        }
-        line[0]         = 0xC8; // ╚
-        line[width - 1] = 0xBC; // ╝
-        line[width]     = 0;
-        draw_text(line, p->left, PANEL_LAST_Y, pcs->FOREGROUND_FIELD_COLOR, pcs->BACKGROUND_FIELD_COLOR);
-        if (mselsz) {
-            char t[p->width];
-            snprintf(t, width, " Selected: %d ", mselsz);
-            size_t sz = strnlen(t, width);
-            draw_label(pcs, p->left + (width >> 1) - (sz >> 1), PANEL_LAST_Y, sz, t, false, false);
-        } else if (fp->fattr & AM_DIR) {
-            draw_label(pcs, p->left + (width >> 1) - 3, PANEL_LAST_Y, 7, " <DIR> ", false, false);
-        } else {
-            char t[p->width];
-            if (fp->fsize > 100*1024*1024) {
-                snprintf(t, width, " %d M ", (uint32_t)(fp->fsize >> 20));
-            } else if (fp->fsize > 100*1024) {
-                snprintf(t, width, " %d K ", (uint32_t)(fp->fsize >> 10));
-            } else {
-                snprintf(t, width, " %d B ", (uint32_t)fp->fsize);
-            }
-            size_t sz = strnlen(t, width);
-            draw_label(pcs, p->left + (width >> 1) - (sz >> 1), PANEL_LAST_Y, sz, t, false, false);
-        }
-    }
-    line[0] = pp->start_file_offset ? '^' : 0xBA;
-    line[1] = 0;
-    draw_text(line, p->left + width - 1, 1, pcs->FOREGROUND_FIELD_COLOR, pcs->BACKGROUND_FIELD_COLOR); 
-    line[0] = pp->start_file_offset + LAST_FILE_LINE_ON_PANEL_Y < p->files_number ? 'v' : 0xBA;
-    draw_text(line, p->left + width - 1, MAX_HEIGHT - 4, pcs->FOREGROUND_FIELD_COLOR, pcs->BACKGROUND_FIELD_COLOR); 
-    if (p == psp) {
-        set_ctx_var(get_cmd_ctx(), CD, psp->s_path->p);
-        draw_cmd_line();
-    }
-}
-
-inline static void select_right_panel() {
-    psp = right_panel;
-    fill_panel(left_panel);
-    fill_panel(right_panel);
-}
-
-inline static void select_left_panel() {
-    psp = left_panel;
-    fill_panel(left_panel);
-    fill_panel(right_panel);
-}
-
-static void m_window() {
-    if (hidePannels) return;
-    snprintf(line, (MAX_WIDTH >> 1) - 4, "SD:%s", left_panel->s_path->p);
-    draw_panel(pcs, 0, PANEL_TOP_Y, MAX_WIDTH >> 1, PANEL_LAST_Y + 1, line, 0);
-    snprintf(line, (MAX_WIDTH >> 1) - 4, "SD:%s", right_panel->s_path->p);
-    draw_panel(pcs, MAX_WIDTH >> 1, PANEL_TOP_Y, MAX_WIDTH - (MAX_WIDTH >> 1), PANEL_LAST_Y + 1, line, 0);
-}
-
-static scancode_handler_t scancode_handler;
-
-static bool scancode_handler_impl(const uint32_t ps2scancode) { // core ?
-    lastCleanableScanCode = ps2scancode & 0xFF; // ensure
-    bool numlock = get_leds_stat() & PS2_LED_NUM_LOCK;
-    if (ps2scancode == 0xE048 || (ps2scancode == 0x48 && !numlock)) {
-        upPressed = true;
-        goto r;
-    } else if (ps2scancode == 0xE0C8 || (ps2scancode == 0xC8 && !numlock)) {
-        upPressed = false;
-        goto r;
-    } else if (ps2scancode == 0xE050 || (ps2scancode == 0x50 && !numlock)) {
-        downPressed = true;
-        goto r;
-    } else if (ps2scancode == 0xE0D0 || (ps2scancode == 0xD0 && !numlock)) {
-        downPressed = false;
-        goto r;
-    } else if (ps2scancode == 0xE047 || (ps2scancode == 0x47 && !numlock)) {
-        homePressed = true;
-        goto r;
-    } else if (ps2scancode == 0xE0C7 || (ps2scancode == 0xC7 && !numlock)) {
-        homePressed = false;
-        goto r;
-    } else if (ps2scancode == 0xE04F || (ps2scancode == 0x4F && !numlock)) {
-        endPressed = true;
-        goto r;
-    } else if (ps2scancode == 0xE0CF || (ps2scancode == 0xCF && !numlock)) {
-        endPressed = false;
-        goto r;
-    }
-    register uint8_t sc = (uint8_t)ps2scancode & 0xFF;
-    if (sc == 0x4B) {
-        leftPressed = true;
-    } else if (sc == 0xCB) {
-        leftPressed = false;
-    } else if (sc == 0x4D) {
-        rightPressed = true;
-    } else if (sc == 0xCD) {
-        rightPressed = false;
-    } else if (sc == 0x38) {
-        altPressed = true;
-    } else if (sc == 0xB8) {
-        altPressed = false;
-    } else if (sc == 0x1D) {
-        ctrlPressed = true;
-    } else if (sc == 0x9D) {
-        ctrlPressed = false;
-    }
-r:
-    if (scancode_handler) {
-        return scancode_handler(ps2scancode);
-    }
-    return false;
-}
-
-static inline void redraw_current_panel() {
-    if (!hidePannels) {
-        snprintf(line, (MAX_WIDTH >> 1) - 4, "SD:%s", psp->s_path->p);
-        draw_panel(pcs, psp->left, PANEL_TOP_Y, psp->width, PANEL_LAST_Y + 1, line, 0);
-        fill_panel(psp);
-        set_ctx_var(get_cmd_ctx(), CD, psp->s_path->p);
-    }
-    draw_cmd_line();
-}
-
-static bool cmd_enter(cmd_ctx_t* ctx) {
-    bool ff = altPressed;
-    gouta(s_cmd->p);
-    putc('\n');
-    if ( cmd_enter_helper(ctx, s_cmd) ) {
+static void cmd_enter() {
+    bool ff = mods & MOD_ALT;
+    if (cmd_enter_helper(ctx, s_cmd)) {
         ctx->forse_flash = ff; // Alt+Enter was pressed
-        return true;
+        mark_to_exit_flag = true;
+        return;
     }
     string_resize(s_cmd, 0);
     draw_cmd_line();
-    return false;
 }
 
-inline static void m_insert_pressed(void) {
-    if (hidePannels) {
-        return;
-    }
-    file_info_t* fp = selected_file(psp, true);
-    if (!fp || !fp->s_name || !fp->s_name->size) {
-        return;
-    }
-    list_t* lst = psp->selected_files_lst;
-    node_t* i = lst->last;
-    while(i) {
-        node_t* prev = i->prev;
-        if ( i->data && 0 == strcmp(((file_info_t*)i->data)->s_name->p, fp->s_name->p) ) {
-            list_erase_node(lst, i);
-            goto fin;
-        }
-        i = prev;
-    }
-    list_push_back(lst, file_info_copy(fp));
-fin:
-    handle_down_pressed();
-    redraw_current_panel();
+static void add_file_to_cmd(const char* name) {
+    string_t* s = new_string_v();
+    construct_full_name(s, psp->s_path->p, name);
+    bool q = needs_quotes(s->p);
+    if (q) string_push_back_c(s_cmd, '"');
+    string_push_back_cs(s_cmd, s);
+    if (q) string_push_back_c(s_cmd, '"');
+    delete_string(s);
+}
+
+static void run_with(const char* app, const char* name) {
+    string_replace_cs(s_cmd, app);
+    add_file_to_cmd(name);
+    cmd_enter();
 }
 
 static void enter_pressed() {
-    if (s_cmd->size && !ctrlPressed) {
-        mark_to_exit_flag = cmd_enter(get_cmd_ctx());
+    bool ctrl = mods & MOD_CTRL;
+    if (s_cmd->size && !ctrl) {
+        cmd_enter();
         return;
     }
-    if (hidePannels) {
-        return;
-    }
-    file_info_t* fp = selected_file(psp, true);
-    if (!fp) { // up to parent dir
-        list_cleanup(psp->selected_files_lst);
-        int i = psp->s_path->size;
-        while(--i > 0) {
-            char c = psp->s_path->p[i];
-            if (c == '\\' || c == '/') {
-                string_resize(psp->s_path, i);
-                psp->level--;
-                redraw_current_panel();
-                return;
-            }
-        }
-        string_replace_cs(psp->s_path, "/");
-#if EXT_DRIVES_MOUNT
-        psp->in_dos = false;
-#endif
-        psp->level--;
-        redraw_current_panel();
+    if (hidePannels) return;
+    file_info_t* fp = selected_file();
+    if (!fp) {
+        if (parent_items(psp)) go_to_parent();
         return;
     }
     if (fp->fattr & AM_DIR) {
-        list_cleanup(psp->selected_files_lst);
-        string_t* path = new_string_v();
-        construct_full_name_s(path, psp->s_path, fp->s_name);
-        string_replace_ss(psp->s_path, path);
-        delete_string(path);
-        psp->level++;
-        if (psp->level >= 16) {
-            psp->level = 15;
-        }
-        psp->indexes[psp->level].selected_file_idx = FIRST_FILE_LINE_ON_PANEL_Y;
-        psp->indexes[psp->level].start_file_offset = 0;
-        redraw_current_panel();
+        add_name(psp->s_path, fp->name);
+        folder_changed();
+        fill_panel(psp);
         return;
     }
-    if (ctrlPressed) {
-        if (psp->s_path->size > 1)
-            string_push_back_cs(s_cmd, psp->s_path); // quotas?
-        string_push_back_c(s_cmd, '/');
-        string_push_back_cs(s_cmd, fp->s_name);
+    if (ctrl) {
+        add_file_to_cmd(fp->name);
+        string_push_back_c(s_cmd, ' ');
         draw_cmd_line();
         return;
     }
-    construct_full_name_s(s_cmd, psp->s_path, fp->s_name);
-    static const char os_prefix[] = "murmulator-os-";
-    char *p = s_cmd->p + s_cmd->size - 4;
-    if ( 0 == strncmp(fp->s_name->p, os_prefix, 14) && strncmp(".uf2", p, 4) == 0 ) {
-            string_replace_cs(s_cmd, "os_update \"");
-            m_ext_common(fp);
-            return;
-    }
-    if (s_cmd->size >= 4) {
-        if (strncmp(".wav", p, 4) == 0 || strncmp(".WAV", p, 4) == 0) {
-            string_replace_cs(s_cmd, "wav \"");
-            m_ext_common(fp);
-            return;
-        }
-        if (strncmp(".bas", p, 4) == 0 || strncmp(".BAS", p, 4) == 0) {
-            string_replace_cs(s_cmd, "basic \"");
-            m_ext_common(fp);
-            return;
-        }
-    }
-    mark_to_exit_flag = cmd_enter(get_cmd_ctx());
+    bool is_os = strncmp(fp->name, "murmulator-os-", 14) == 0 && has_ext(fp->name, ".uf2");
+    run_with(is_os ? "os_update " : has_ext(fp->name, ".wav") ? "wav " : has_ext(fp->name, ".bas") ? "basic " : "", fp->name);
 }
 
-inline static void handle_pagedown_pressed() {
-    indexes_t* p = &psp->indexes[psp->level];
-    for (int i = 0; i < MAX_HEIGHT / 2; ++i) {
-        if (p->selected_file_idx < LAST_FILE_LINE_ON_PANEL_Y &&
-            p->start_file_offset + p->selected_file_idx < psp->files_number
-        ) {
-            p->selected_file_idx++;
-        } else if (
-            p->selected_file_idx == LAST_FILE_LINE_ON_PANEL_Y &&
-            p->start_file_offset + p->selected_file_idx < psp->files_number
-        ) {
-            p->selected_file_idx--;
-            p->start_file_offset++;
-        }
-    }
-    fill_panel(psp);
-    scan_code_processed();
+static void run_for_selected(const char* app) {
+    if (hidePannels) return;
+    file_info_t* fp = selected_file();
+    if (!fp) no_selected_file();
+    else if (fp->fattr & AM_DIR) enter_pressed();
+    else run_with(app, fp->name);
 }
 
-inline static void cancel_entered() {
-    while(s_cmd->size) {
+static void m_view(uint8_t cmd) {
+    run_for_selected("mcview ");
+}
+
+static void m_edit(uint8_t cmd) {
+    run_for_selected("mcedit ");
+}
+
+static void m_new(uint8_t cmd) {
+    if (hidePannels) return;
+    string_t* s_file = new_string_v();
+    file_info_t* fp = selected_file();
+    construct_full_name(s_file, psp->s_path->p, fp && !(fp->fattr & AM_DIR) ? fp->name : "");
+    if (edit_name("FILE NAME", s_file) && !ends_with_slash(s_file)) {
+        string_replace_cs(s_cmd, "mcedit \"");
+        string_push_back_cs(s_cmd, s_file);
+        string_push_back_c(s_cmd, '"');
+        cmd_enter();
+    }
+    delete_string(s_file);
+    redraw_window();
+}
+
+static void cmd_history(int d) {
+    if (cmd_history_idx == -2 && d > 0) cmd_history_idx = -1;
+    int idx = 0;
+    for (int i = 0; i < 2; ++i) { // the line after the last one is empty, skip it
+        cmd_history_idx += d;
+        string_resize(s_cmd, 0);
+        idx = history_steps(ctx, cmd_history_idx, s_cmd);
+        if (cmd_history_idx < 0 || cmd_history_idx > idx) cmd_history_idx = idx;
+        if (s_cmd->size || d > 0) break;
+    }
+    draw_cmd_line();
+}
+
+static void cmd_backspace() {
+    if (s_cmd->size) {
         string_resize(s_cmd, s_cmd->size - 1);
-        gbackspace();
+        draw_cmd_line();
+    } else if (hidePannels || !parent_items(psp)) {
+        blimp(10, 5);
+    } else {
+        go_to_parent();
     }
 }
 
-inline static void cmd_up(cmd_ctx_t* ctx) {
-    cancel_entered();
-    cmd_history_idx--;
-    int idx = history_steps(ctx, cmd_history_idx, s_cmd);
-    if (cmd_history_idx < 0) cmd_history_idx = idx;
-    gouta(s_cmd->p);
-}
-
-inline static void cmd_down(cmd_ctx_t* ctx) {
-    cancel_entered();
-    if (cmd_history_idx == -2) cmd_history_idx = -1;
-    cmd_history_idx++;
-    history_steps(ctx, cmd_history_idx, s_cmd);
-    gouta(s_cmd->p);
-}
-
-static void handle_down_pressed() {
+static void handle_tab_pressed() {
     if (hidePannels) {
-        cmd_down(get_cmd_ctx());
+        // cmd_tab prints to the console, keep it inside of the area of the command line
+        cmd_tab(ctx, s_cmd);
+        bottom_line();
         return;
     }
-    indexes_t* p = &psp->indexes[psp->level];
-    if (p->selected_file_idx < LAST_FILE_LINE_ON_PANEL_Y &&
-        p->start_file_offset + p->selected_file_idx < psp->files_number
-    ) {
-        p->selected_file_idx++;
-        fill_panel(psp);
-    } else if (
-        p->selected_file_idx == LAST_FILE_LINE_ON_PANEL_Y &&
-        p->start_file_offset + p->selected_file_idx < psp->files_number
-    ) {
-        p->selected_file_idx -= 5;
-        p->start_file_offset += 5;
-        fill_panel(psp);    
-    }
-    scan_code_processed();
+    switch_panel();
 }
 
-inline static void handle_home_pressed() {
-    if (hidePannels) {
-        return;
-    }
-    indexes_t* p = &psp->indexes[psp->level];
-    p->selected_file_idx = FIRST_FILE_LINE_ON_PANEL_Y;
-    p->start_file_offset = 0;
-    fill_panel(psp);
-    scan_code_processed();
-}
-
-inline static void handle_end_pressed() {
-    if (hidePannels) {
-        return;
-    }
-    indexes_t* p = &psp->indexes[psp->level];
-    p->start_file_offset = psp->files_number - MAX_HEIGHT + 4;
-    if ( p->start_file_offset < 0 ) p->start_file_offset = 0;
-    p->selected_file_idx = LAST_FILE_LINE_ON_PANEL_Y - 1;
-    if ( p->selected_file_idx > psp->files_number ) p->selected_file_idx = psp->files_number;
-    fill_panel(psp);
-    scan_code_processed();
-}
-
-inline static void handle_pageup_pressed() {
-    indexes_t* p = &psp->indexes[psp->level];
-    for (int i = 0; i < MAX_HEIGHT / 2; ++i) {
-        if (p->selected_file_idx > FIRST_FILE_LINE_ON_PANEL_Y) {
-            p->selected_file_idx--;
-        } else if (p->selected_file_idx == FIRST_FILE_LINE_ON_PANEL_Y && p->start_file_offset > 0) {
-            p->selected_file_idx++;
-            p->start_file_offset--;
-        }
-    }
-    fill_panel(psp);
-    scan_code_processed();
-}
-
-inline static void handle_up_pressed() {
-    if (hidePannels) {
-        cmd_up(get_cmd_ctx());
-        return;
-    }
-    indexes_t* p = &psp->indexes[psp->level];
-    if (p->selected_file_idx > FIRST_FILE_LINE_ON_PANEL_Y) {
-        p->selected_file_idx--;
-        fill_panel(psp);
-    } else if (p->selected_file_idx == FIRST_FILE_LINE_ON_PANEL_Y && p->start_file_offset > 0) {
-        p->selected_file_idx += 5;
-        p->start_file_offset -= 5;
-        fill_panel(psp);       
-    }
-    scan_code_processed();
-}
-
-inline static fn_1_12_btn_pressed(uint8_t fn_idx) {
-    if (fn_idx > 11) fn_idx -= 18; // F11-12
-    (*actual_fn_1_12_tbl())[fn_idx].action(fn_idx);
-}
-
-inline static void cmd_backspace() {
-    if (s_cmd->size == 0) {
-        if (!psp->level || hidePannels) {
-            blimp(10, 5);
-            return;
-        }
-        handle_home_pressed();
-        enter_pressed();
-        return;
-    }
-    string_resize(s_cmd, s_cmd->size - 1);
-    gbackspace();
-}
-
-inline static void type_char(char c) {
-    putc(c);
-    string_push_back_c(s_cmd, c);
-}
-
-inline static void handle_tab_pressed() {
-    if (hidePannels) {
-        cmd_tab(get_cmd_ctx(), s_cmd);
-        return;
-    }
-    if (psp == left_panel) {
-        select_right_panel();
-        return;
-    }
-    select_left_panel();
-}
-
-inline static void restore_console(cmd_ctx_t* ctx) {
-    op_console(ctx, f_read, FA_READ);
-}
-
-inline static void save_console(cmd_ctx_t* ctx) {
-    op_console(ctx, f_write, FA_CREATE_ALWAYS | FA_WRITE);
-}
-
-inline static void hide_pannels() {
+static void hide_pannels() {
     hidePannels = !hidePannels;
     if (hidePannels) {
-        restore_console(get_cmd_ctx());
+        restore_console();
         bottom_line();
     } else {
-        save_console(get_cmd_ctx());
-        m_window();
-        fill_panel(left_panel);
-        fill_panel(right_panel);
+        cmd_rows = 0;
+        redraw_window();
     }
 }
 
-inline static void save_rc() {
-    cmd_ctx_t* ctx = get_cmd_ctx();
+static void turn_usb(uint8_t cmd) {
+    usb_driver(tud_msc_ejected());
+}
+
+static void mark_to_exit(uint8_t cmd) {
+    FIL* f = (FIL*)malloc(sizeof(FIL));
+    if (f && f_open(f, "/.firmware", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
+        UINT bw;
+        f_write(f, "F10", 3, &bw);
+        f_close(f);
+    }
+    free(f);
+    mark_to_exit_flag = true;
+    reboot_requested = true;
+}
+
+// ---------------------------------------- F1 - F10 ----------------------------------------
+
+typedef struct fn_btn {
+    char name[7];
+    void (*action)(uint8_t);
+} fn_btn_t;
+
+#define BTNS_COUNT 10
+static const fn_btn_t fn_btns[4][BTNS_COUNT] = {
+    {
+        { " Help ", m_info },
+        { "      ", 0 },
+        { " View ", m_view },
+        { " Edit ", m_edit },
+        { " Copy ", m_copy_file },
+        { " Move ", m_move_file },
+        { " MkDir", m_mk_dir },
+        { " Del  ", m_delete_file },
+        { "      ", 0 },
+        { " Exit ", mark_to_exit }
+    }, { // Alt
+        { "      ", 0 },
+        { "      ", 0 },
+        { " View ", m_view },
+        { " Edit ", m_edit },
+        { " Copy ", m_copy_file },
+        { " Move ", m_move_file },
+        { "      ", 0 },
+        { " Del  ", m_delete_file },
+        { "      ", 0 },
+        { " USB  ", turn_usb }
+    }, { // Ctrl
+        { "      ", 0 },
+        { "      ", 0 },
+        { " Name ", m_sort },
+        { " Ext  ", m_sort },
+        { "      ", 0 },
+        { " Size ", m_sort },
+        { " Usrot", m_sort },
+        { " Date ", m_sort },
+        { "      ", 0 },
+        { "      ", 0 }
+    }, { // Shift
+        { " Help ", m_info },
+        { "      ", 0 },
+        { " View ", m_view },
+        { " Edit.", m_new },
+        { " Copy.", m_copy_file },
+        { " Move.", m_move_file },
+        { " MkDir", m_mk_dir },
+        { " Del  ", m_delete_file },
+        { "      ", 0 },
+        { " Exit ", mark_to_exit }
+    }
+};
+
+static const fn_btn_t* actual_fn_btns() {
+    return fn_btns[(mods & MOD_ALT) ? 1 : (mods & MOD_CTRL) ? 2 : (mods & MOD_SHIFT) ? 3 : 0];
+}
+
+static void bottom_line() {
+    drawn_mods = mods;
+    const fn_btn_t* btn = actual_fn_btns();
+    bool narrow = MAX_WIDTH < 80;
+    uint32_t width = narrow ? 5 : MAX_WIDTH < 100 ? 7 : 8;
+    uint32_t x = 0;
+    for (uint32_t i = 0; i < 12 && x + width < MAX_WIDTH; ++i, x += width) {
+        char mark[3] = { i < 9 ? ' ' : '1', i < 9 ? '1' + i : '0' + i - 9, 0 };
+        draw_text(mark + narrow, x, F_BTN_Y_POS, cs.FOREGROUND_F1_12_COLOR, cs.BACKGROUND_F1_12_COLOR);
+        const char* name = i >= BTNS_COUNT ? "      " : btn[i].action == turn_usb && !tud_msc_ejected() ? " UnUSB" : btn[i].name;
+        draw_text(
+            name + (MAX_WIDTH < 100), x + (narrow ? 1 : 2), F_BTN_Y_POS, cs.FOREGROUND_F_BTN_COLOR, cs.BACKGROUND_F_BTN_COLOR
+        );
+    }
+    for (; x < MAX_WIDTH; ++x) {
+        draw_text(" ", x, F_BTN_Y_POS, cs.FOREGROUND_F1_12_COLOR, cs.BACKGROUND_F1_12_COLOR);
+    }
+    draw_cmd_line();
+}
+
+// ---------------------------------------- main ----------------------------------------
+
+typedef struct {
+    uint32_t magic;
+    struct {
+        int sel;
+        int top;
+        sort_type_t sort_type;
+        uint32_t path_len;
+    } p[2];
+    bool right;
+    bool hidden;
+    uint8_t active_width;
+} mc_rc_t;
+
+// save state (or restore it)
+static void op_rc(bool save) {
     char* tmp = get_ctx_var(ctx, TEMP);
-    if(!tmp) tmp = "";
-    size_t cdl = strlen(tmp);
-    char * mc_rc_file = concat(tmp, _mc_res);
-    FIL* pfh = (FIL*)malloc(sizeof(FIL));
-    if (FR_OK != f_open(pfh, mc_rc_file, FA_CREATE_ALWAYS | FA_WRITE)) {
-        goto r;
+    char* mc_rc_file = concat(tmp ? tmp : "", _mc_rc);
+    FIL* f = (FIL*)malloc(sizeof(FIL));
+    mc_rc_t rc;
+    UINT b;
+    if (!f || f_open(f, mc_rc_file, save ? FA_CREATE_ALWAYS | FA_WRITE : FA_READ) != FR_OK) goto r;
+    if (save) {
+        rc.magic = MC_RC_MAGIC;
+        rc.right = psp == right_panel;
+        rc.hidden = hidePannels;
+        rc.active_width = active_width;
+    } else if (f_read(f, &rc, sizeof(rc), &b) != FR_OK || b != sizeof(rc) || rc.magic != MC_RC_MAGIC) {
+        goto e;
     }
-    UINT wb;
-    size_t sz0 = left_panel->s_path->size + 1;
-    f_write(pfh, left_panel, sizeof(file_panel_desc_t), &wb);
-    f_write(pfh, &sz0, sizeof(size_t), &wb);
-    f_write(pfh, left_panel->s_path->p, sz0, &wb);
-    f_write(pfh, right_panel, sizeof(file_panel_desc_t), &wb);
-    sz0 = right_panel->s_path->size + 1;
-    f_write(pfh, &sz0, sizeof(size_t), &wb);
-    f_write(pfh, right_panel->s_path->p, sz0, &wb);
-    bool left_selected = (psp == left_panel);
-    f_write(pfh, &left_selected, sizeof(left_selected), &wb);
-    f_write(pfh, &hidePannels, sizeof(hidePannels), &wb);
-    f_close(pfh);
-r:
-    free(pfh);
-    free(mc_rc_file);
-}
-
-inline static bool initi_from_rc(cmd_ctx_t* ctx) {
-    bool res = false;
-    char* tmp = get_ctx_var(ctx, TEMP);
-    if(!tmp) tmp = "";
-    size_t cdl = strlen(tmp);
-    char * mc_rc_file = concat(tmp, _mc_res);
-    FIL* pfh = (FIL*)malloc(sizeof(FIL));
-    if (FR_OK != f_open(pfh, mc_rc_file, FA_READ)) {
-        goto r1;
-    }
-    UINT rb;
-    string_t* preserv_string = left_panel->s_path;
-    if(FR_OK != f_read(pfh, left_panel, sizeof(file_panel_desc_t), &rb)) {
-        goto r2;
-    }
-    size_t panel_path_sz;
-
-    f_read(pfh, &panel_path_sz, sizeof(size_t), &rb);
-    left_panel->s_path = preserv_string;
-    string_reseve(left_panel->s_path, panel_path_sz);
-    f_read(pfh, left_panel->s_path->p, panel_path_sz, &rb);
-    left_panel->s_path->size = panel_path_sz - 1;
-
-    preserv_string = right_panel->s_path;
-    if(FR_OK != f_read(pfh, right_panel, sizeof(file_panel_desc_t), &rb)) {
-        goto r2;
-    }
-
-    f_read(pfh, &panel_path_sz, sizeof(size_t), &rb);
-    right_panel->s_path = preserv_string;
-    string_reseve(right_panel->s_path, panel_path_sz);
-    f_read(pfh, right_panel->s_path->p, panel_path_sz, &rb);
-    right_panel->s_path->size = panel_path_sz - 1;
-
-    bool left_selected;
-    if(FR_OK != f_read(pfh, &left_selected, sizeof(left_selected), &rb)) {
-        goto r2;
-    }
-    if (!left_selected) {
-        psp = right_panel;
-    }
-    if(FR_OK != f_read(pfh, &hidePannels, sizeof(hidePannels), &rb)) {
-        goto r2;
-    }
-    res = true;
-r2:
-    f_close(pfh);
-r1:
-    free(pfh);
-r:
-    free(mc_rc_file);
-    return res;
-}
-
-inline static void esc_pressed(void) {
-    blimp(15, 1);
-    string_resize(s_cmd, 0);
-}
-
-static inline void work_cycle(cmd_ctx_t* ctx) {
-    uint8_t repeat_cnt = 0;
-    for(;;) {
-        char c = getch_now();
-        nespad_stat(&nespad_state, &nespad_state2);
-        if (c) {
-            if (c == CHAR_CODE_BS) cmd_backspace();
-            else if (c == CHAR_CODE_UP) handle_up_pressed();
-            else if (c == CHAR_CODE_DOWN) handle_down_pressed();
-            else if (c == CHAR_CODE_TAB) handle_tab_pressed();
-            else if (c == CHAR_CODE_ENTER) enter_pressed();
-            else if (c == CHAR_CODE_ESC) esc_pressed();
-            else if (ctrlPressed && (c == 'o' || c == 'O' || c == 0x99 /*Щ*/ || c == 0xE9 /*щ*/)) hide_pannels();
-            else if (c != CHAR_CODE_EOF) type_char(c);
-        }
-
-        if (is_dendy_joystick) {
-            if (is_dendy_joystick) nespad_read();
-            if (nespad_state_delay > 0) {
-                nespad_state_delay--;
-                sleep_ms(1);
-            }
-            else {
-                nespad_state_delay = DPAD_STATE_DELAY;
-                if ( (nespad_state & DPAD_START) && (nespad_state & DPAD_SELECT) ) {
-                    mark_to_exit(10);
-                } else if(nespad_state & DPAD_UP) {
-                    handle_up_pressed();
-                } else if(nespad_state & DPAD_DOWN) {
-                    handle_down_pressed();
-                } else if (nespad_state & DPAD_B) {
-                    if (nespad_state & DPAD_SELECT) {
-                        turn_usb_on(0);
-                    }
-                } else if (nespad_state & DPAD_A) {
-                    ctrlPressed = nespad_state & DPAD_SELECT;
-                    enter_pressed();
-                } else if ((nespad_state & DPAD_LEFT) || (nespad_state & DPAD_RIGHT)) {
-                    handle_tab_pressed();
-                }
-            }
-        }
-        if (lastSavedScanCode != lastCleanableScanCode && lastSavedScanCode > 0x80) {
-            repeat_cnt = 0;
+    for (int i = 0; i < 2; ++i) {
+        file_panel_desc_t* p = &panels[i];
+        if (save) {
+            rc.p[i].sel = p->sel;
+            rc.p[i].top = p->top;
+            rc.p[i].sort_type = p->sort_type;
+            rc.p[i].path_len = p->s_path->size;
         } else {
-            repeat_cnt++;
-            if (repeat_cnt > 0xFE && lastSavedScanCode < 0x80) {
-               lastCleanableScanCode = lastSavedScanCode + 0x80;
-               repeat_cnt = 0;
+            uint32_t len = rc.p[i].path_len;
+            if (!len || len > MAX_PATH_LEN) goto e;
+            string_resize(p->s_path, len);
+            if (f_read(f, p->s_path->p, len, &b) != FR_OK || b != len) {
+                string_replace_cs(p->s_path, "/");
+                goto e;
             }
+            p->sel = rc.p[i].sel;
+            p->top = rc.p[i].top;
+            if (rc.p[i].sort_type <= BY_NOTHING) p->sort_type = rc.p[i].sort_type;
         }
-        register sc = lastCleanableScanCode;
-        if (sc == 0x01 || sc == 0x81) { // Esc
-            // ?
-        } else if ((sc >= 0x3B && sc <= 0x44) || sc == 0x57 || sc == 0x58 || sc == 0x49 || sc == 0x51 || sc == 0x1C || sc == 0x9C) { // F1..12 down,/..
-            scan_code_processed();
-        } else if ((sc >= 0xBB && sc <= 0xC4) || sc == 0xD7 || sc == 0xD8) { // F1..12 up
-            if (lastSavedScanCode == sc - 0x80) {
-                fn_1_12_btn_pressed(sc - 0xBB);
-                scan_code_processed();
-            }
-        } else if (sc == 0x1D || sc == 0x9D || sc == 0x38 || sc == 0xB8) { // Ctrl / Alt
-            bottom_line();
-            scan_code_processed();
-        } else if (sc == 0xC9) {
-            if (lastSavedScanCode == 0x49) {
-                handle_pageup_pressed();
-            }
-        } else if (sc == 0xD1) {
-            if (lastSavedScanCode == 0x51) {
-                handle_pagedown_pressed();
-            }
-        } else if(sc == 0x52) { // Ins
-            m_insert_pressed();
-            scan_code_processed();
+    }
+    if (save) {
+        f_write(f, &rc, sizeof(rc), &b);
+        for (int i = 0; i < 2; ++i) {
+            f_write(f, panels[i].s_path->p, panels[i].s_path->size, &b);
         }
-        if (homePressed) {
-            homePressed = false;
-            handle_home_pressed();
-            scan_code_processed();
-            continue;
-        }
-        if (endPressed) {
-            endPressed = false;
-            handle_end_pressed();
-            scan_code_processed();
-            continue;
-        }
-        // TODO:
-        //  case 0xCB: // left
-        //  case 0xCD: // right
-        if(mark_to_exit_flag) {
-            save_rc();
-            restore_console(ctx);
-            show_logo(false);
-            draw_cmd_line();
-            FIL* e = get_stderr(); // TODO: direct draw?
-            fprintf(e, "\n");
+    } else {
+        if (rc.right) psp = right_panel;
+        hidePannels = rc.hidden;
+        if (rc.active_width >= 1 && rc.active_width <= 4) active_width = rc.active_width;
+    }
+e:
+    f_close(f);
+r:
+    free(f);
+    free(mc_rc_file);
+}
+
+// current directory may be changed by a command, while mc was not in RAM
+static void apply_changed_cd() {
+    char* cd = get_ctx_var(ctx, CD);
+    char* prev = get_ctx_var(ctx, MC_CD);
+    if (!cd || !prev || strcmp(cd, prev) == 0) return;
+    string_t* s = psp->s_path;
+    string_replace_cs(s, "/");
+    string_push_back_cc(s, is_slash(*cd) ? cd + 1 : cd);
+    for (uint32_t i = 0; i < s->size; ++i) {
+        if (s->p[i] == '\\') s->p[i] = '/';
+    }
+    while (s->size > 1 && ends_with_slash(s)) string_resize(s, s->size - 1);
+    psp->sel = psp->top = 0;
+}
+
+static void process_key(char c, uint8_t k) {
+    if (k >= KEY_F1 && k <= KEY_F10) {
+        uint8_t n = k - KEY_F1;
+        const fn_btn_t* btn = &actual_fn_btns()[n];
+        if (btn->action) btn->action(n);
+    } else if (k && !hidePannels) {
+        int page = LAST_FILE_LINE_ON_PANEL_Y - 1;
+        if (k == KEY_LEFT || k == KEY_RIGHT) change_panel_width(k);
+        else if (k == KEY_INS) m_mark();
+        else if (k == KEY_PG_UP) move_selection(-page);
+        else if (k == KEY_PG_DN) move_selection(page);
+        else if (k == KEY_HOME) move_selection(-0x10000);
+        else if (k == KEY_END) move_selection(0x10000);
+    }
+    if (!c || mark_to_exit_flag) return;
+    if (c == CHAR_CODE_UP || c == CHAR_CODE_DOWN) {
+        int d = c == CHAR_CODE_UP ? -1 : 1;
+        if (hidePannels) cmd_history(d);
+        else move_selection(d);
+    }
+    else if (c == CHAR_CODE_BS) cmd_backspace();
+    else if (c == CHAR_CODE_TAB) handle_tab_pressed();
+    else if (c == CHAR_CODE_ENTER) enter_pressed();
+    else if (c == CHAR_CODE_ESC) {
+        string_resize(s_cmd, 0);
+        draw_cmd_line();
+    }
+    else if (mods & MOD_CTRL) {
+        if (c == 'o' || c == 'O' || c == 0x99 /*Щ*/ || c == 0xE9 /*щ*/) hide_pannels();
+        else if (c == 'r' || c == 'R' || c == 0x8A /*К*/ || c == 0xAA /*к*/) redraw_window();
+    }
+    else if ((uint8_t)c >= ' ' && c != CHAR_CODE_EOF) {
+        string_push_back_c(s_cmd, c);
+        draw_cmd_line();
+    }
+}
+
+static void work_cycle() {
+    while (!mark_to_exit_flag) {
+        char c = getch_now();
+        uint8_t k = key;
+        if (k) key = 0;
+        uint8_t pad = nespad_read();
+        if ((pad & DPAD_START) && (pad & DPAD_SELECT)) {
+            mark_to_exit(0);
             return;
         }
-    }
-}
+        if (pad & DPAD_UP) c = CHAR_CODE_UP;
+        else if (pad & DPAD_DOWN) c = CHAR_CODE_DOWN;
+        else if (pad & DPAD_B) {
+            if ((pad & DPAD_SELECT) && tud_msc_ejected()) turn_usb(0);
+        }
+        else if (pad & DPAD_A) {
+            if (pad & DPAD_SELECT) mods |= MOD_CTRL;
+            c = CHAR_CODE_ENTER;
+        }
+        else if (pad & (DPAD_LEFT | DPAD_RIGHT)) c = CHAR_CODE_TAB;
 
-inline static void start_manager(cmd_ctx_t* ctx) {
-    m_window();
-    fill_panel(left_panel);
-    fill_panel(right_panel);
-    bottom_line();
-    work_cycle(ctx);
+        if (c || k) {
+            reset_long_name();
+            process_key(c, k);
+            if (pad & DPAD_SELECT) mods &= ~MOD_CTRL;
+            continue;
+        }
+        bool attached = !tud_msc_ejected();
+        if (attached != usb_attached) {
+            usb_attached = attached;
+            if (!attached) {
+                sleep_ms(50); // let the USB task to finish its work with SD-card
+                redraw_window();
+            }
+            bottom_line();
+        }
+        if (drawn_mods != mods) bottom_line();
+        scroll_long_name();
+        blink_cursor();
+        vTaskDelay(1);
+    }
 }
 
 int main(void) {
-    cmd_ctx_t* ctx = get_cmd_ctx();
-    reboot_requested = false;
+    ctx = get_cmd_ctx();
     MAX_WIDTH = get_console_width();
     MAX_HEIGHT = get_console_height();
-    F_BTN_Y_POS = TOTAL_SCREEN_LINES - 1;
+    F_BTN_Y_POS = MAX_HEIGHT - 1;
     CMD_Y_POS = F_BTN_Y_POS - 1;
     PANEL_LAST_Y = CMD_Y_POS - 1;
-    line = calloc(MAX_WIDTH + 2, 1);
     LAST_FILE_LINE_ON_PANEL_Y = PANEL_LAST_Y - 1;
-    save_console(ctx);
-
+    line = malloc(MAX_WIDTH + 2);
     s_cmd = new_string_v();
-
-    left_panel = calloc(1, sizeof(file_panel_desc_t));
-    left_panel->sort_type = BY_NAME_ASC;
-    left_panel->s_path = new_string_cc("/");
-    right_panel = calloc(1, sizeof(file_panel_desc_t));
-    right_panel->sort_type = BY_NAME_ASC;
-    right_panel->s_path = new_string_cc("/");
+    cmd_history_idx = -2;
+    cmd_rows = 0;
+    hidePannels = mark_to_exit_flag = reboot_requested = false;
+    files_owner = 0;
+    files = 0;
+    files_num = files_alloc = 0;
+    files_truncated = false;
+    name_off = name_max_off = 0;
+    name_tick = cursor_tick = time_us_32();
+    cursor_hidden = false;
+    pressed_fn = key = mods = drawn_mods = 0;
+    usb_attached = !tud_msc_ejected();
+    nespad_state_delay = DPAD_STATE_DELAY;
+    active_width = 2;
     psp = left_panel;
-
-    if (!initi_from_rc(ctx)) {
-        left_panel->indexes[0].selected_file_idx = FIRST_FILE_LINE_ON_PANEL_Y;
-        right_panel->indexes[0].selected_file_idx = FIRST_FILE_LINE_ON_PANEL_Y;
+    for (int i = 0; i < 2; ++i) {
+        __memset(&panels[i], 0, sizeof(file_panel_desc_t));
+        panels[i].s_path = new_string_cc("/");
+        panels[i].marked = new_list_v(0, 0, 0);
     }
-    // TODO: in case other mode, dynamic size, etc...
-    left_panel->width = MAX_WIDTH >> 1;
-    right_panel->left = MAX_WIDTH >> 1;
-    right_panel->width = MAX_WIDTH - right_panel->left;
-    left_panel->selected_files_lst = new_list_v(fi_allocator, fi_deallocator, NULL);
-    right_panel->selected_files_lst = new_list_v(fi_allocator, fi_deallocator, NULL);
+    op_console(ctx, (FRFpvUpU_ptr_t)f_write, FA_CREATE_ALWAYS | FA_WRITE);
+    op_rc(false);
+    apply_changed_cd();
 
-    pcs = calloc(1, sizeof(color_schema_t));
-    pcs->BACKGROUND_FIELD_COLOR = 1, // Blue
-    pcs->FOREGROUND_FIELD_COLOR = 7, // White
-    pcs->HIGHLIGHTED_FIELD_COLOR = 15, // LightWhite
-    pcs->BACKGROUND_F1_12_COLOR = 0, // Black
-    pcs->FOREGROUND_F1_12_COLOR = 7, // White
-    pcs->BACKGROUND_F_BTN_COLOR = 3, // Green
-    pcs->FOREGROUND_F_BTN_COLOR = 0, // Black
-    pcs->BACKGROUND_CMD_COLOR = 0, // Black
-    pcs->FOREGROUND_CMD_COLOR = 7, // White
-    pcs->BACKGROUND_SEL_BTN_COLOR = 11, // Light Blue
-    pcs->FOREGROUND_SELECTED_COLOR = 0, // Black
-    pcs->BACKGROUND_SELECTED_COLOR = 11, // Light Blue
-
-    files_info_arr = new_array_v(fi_allocator, fi_deallocator, NULL);
     scancode_handler = get_scancode_handler();
     set_scancode_handler(scancode_handler_impl);
-    set_usb_detached_handler(usb_detached_handler);
-
-    start_manager(ctx);
-
-    set_usb_detached_handler(NULL);
+    redraw_window();
+    work_cycle();
     set_scancode_handler(scancode_handler);
-    delete_array(files_info_arr);
-    free(line);
-    delete_list(right_panel->selected_files_lst);
-    delete_string(right_panel->s_path);
-    free(right_panel);
-    delete_list(left_panel->selected_files_lst);
-    delete_string(left_panel->s_path);
-    free(left_panel);
-    free(pcs);
+
+    op_rc(true);
+    restore_console();
+    show_logo(false);
+    echo_cmd_line();
+    set_cursor_color(7);
+    set_var(MC_CD, get_ctx_var(ctx, CD));
+
+    m_cleanup();
+    free(files);
+    for (int i = 0; i < 2; ++i) {
+        delete_list(panels[i].marked);
+        delete_string(panels[i].s_path);
+    }
     delete_string(s_cmd);
+    free(line);
     if (reboot_requested) {
         reboot_me();
     }
