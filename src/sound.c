@@ -109,9 +109,20 @@ static volatile uint8_t m_channels = 0;
 static volatile size_t m_off = 0; // in 16-bit words
 static volatile size_t m_size = 0; // 16-bit values prepared (available)
 static volatile bool m_let_process_it = false;
+// the period of the timer is a whole number of us, its remainder is collected in m_err (1/m_hz of us)
+static int m_hz = 1;
+static int m_period = 0; // us
+static int m_err = 0;
 
 static bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) { // core#1?
     m_let_process_it = true;
+    m_err += 1000000 - m_period * m_hz;
+    if (m_err >= m_hz) {
+        m_err -= m_hz;
+        rt->delay_us = -(m_period + 1);
+    } else {
+        rt->delay_us = -m_period;
+    }
     return true;
 }
 
@@ -209,8 +220,11 @@ void pcm_setup(int hz) {
     }
     m_let_process_it = false;
     //hz; // 44100;	//44000 //44100 //96000 //22050
+    m_hz = hz;
+    m_period = 1000000 / hz;
+    m_err = 0;
 	// negative timeout means exact delay (rather than delay between callbacks)
-	add_repeating_timer_us(-1000000 / hz, timer_callback, NULL, &m_timer);
+	add_repeating_timer_us(-m_period, timer_callback, NULL, &m_timer);
 }
 
 // size - in 16-bit values count
