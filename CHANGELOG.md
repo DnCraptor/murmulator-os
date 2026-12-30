@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 - 2026-12-30
+M-API v.28
+- PAL for the software composite TV: `TV=PAL` in the config.sys or [5] on start, NTSC is the default.
+- VGA or HDMI is detected on start by the connected monitor, the default output of the build is used, if the result is not certain.
+- The output is kept, when a firmware with pico-launcher asks M-OS to flash another one: it did not work for SOFTTV and for an output selected by DRIVER.
+- The message about a missing file of the video driver says, that the file is not found.
+- The old driver `drivers/tv-software`, that was not built, is removed.
+
 ## 0.6.0 - 2026-12-30
 M-API v.28
 - Software composite TV output (SOFTTV, NTSC) on the pins of VGA/RGB, it is based on the driver of pico-launcher. The firmware has 53x30 text mode, `softtv.drv` adds 320x240 graphics.

@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.6.0<br/>
+Murmulator OS v.0.6.1<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -82,6 +82,7 @@ PATH - list of directories to lookup for applications (after BASE and CD)<br/>
 Directories in the config.sys are counted from the root of SD-card.<br/>
 GMODE - set initial graphics mode<br/>
 DRIVER - file of the video driver, `/MOS/vga.drv`, `/MOS/hdmi.drv`, `/MOS/rgb.drv` or `/MOS/softtv.drv` is used by default (see "Video drivers")<br/>
+TV - system of the software composite TV: `NTSC` (default) or `PAL`<br/>
 CPU - set initial CPU freq. in MHz (see `cpu`)<br/>
 TEMP - specify a folder with temporary files<br/>
 
@@ -89,8 +90,9 @@ TEMP - specify a folder with temporary files<br/>
 The firmware contains simple drivers for VGA, HDMI, TV (RGB) and software composite TV with one text mode for each of them. Since v.0.5.0 all of other modes are in the drivers on the SD-card: `vga.drv`, `hdmi.drv`, `rgb.drv` and `softtv.drv` in /MOS folder. The file for the current output is loaded on start and replaces the built-in driver. If there is no such file or it is not able to start, the built-in driver stays.<br/>
 `DRIVER=/MOS/my.drv` in the config.sys selects another driver. It is ignored, when the output is selected by a key on start: a driver for this output is used.<br/>
 Press [F8] and hold on the Murmulator reset or power-on, to start with the built-in driver, for example in case there is no picture with the loaded one.<br/>
-Press [1], [2], [3] or [4] and hold on the Murmulator reset or power-on, to select VGA, HDMI, RGB or SOFTTV. `DRIVER=/MOS/softtv.drv` in the config.sys does it without a key.<br/>
-Software composite TV (SOFTTV, based on `tv-software` of pico-launcher) is NTSC. The signal is on the pins of VGA/RGB, as in the TV-SOFT builds of the other firmwares for Murmulator. Text is black and white, since color makes thin letters unreadable; 320x240 graphics of `softtv.drv` is in color.<br/>
+VGA or HDMI is detected on start by the connected monitor, as M-OS for RP2350 does. If the result is not certain, for example the monitor is off, the default output of the build is used. An output selected by a key or by DRIVER has priority.<br/>
+Press [1], [2], [3], [4] or [5] and hold on the Murmulator reset or power-on, to select VGA, HDMI, RGB, SOFTTV or SOFTTV in PAL. `DRIVER=/MOS/softtv.drv` in the config.sys does it without a key.<br/>
+Software composite TV (SOFTTV, based on `tv-software` of pico-launcher) is NTSC, or PAL by `TV=PAL` in the config.sys or by [5] on start. The signal is on the pins of VGA/RGB, as in the TV-SOFT builds of the other firmwares for Murmulator. Text is black and white, since color makes thin letters unreadable; 320x240 graphics of `softtv.drv` is in color.<br/>
 
 # Boot-loader mode
 If uf2 application was started from M-OS, and such application is not designed for M-OS, it is possible to return to M-OS only via reboot:<br/>

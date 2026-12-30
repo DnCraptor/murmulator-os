@@ -17,7 +17,7 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_RELEASE "0.6.0")
+set(MOS_RELEASE "0.6.1")
 set(MOS_VERSION "${MOS_RELEASE}")
 
 # Target board, the names are the same as in pico-launcher:

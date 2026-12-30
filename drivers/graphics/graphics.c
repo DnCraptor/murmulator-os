@@ -924,6 +924,10 @@ void graphics_init(int drv_type) {
     graphics_install_driver(0, 0, 0);
 }
 
+int graphics_get_output(void) {
+    return video_type;
+}
+
 void graphics_reclock(void) {
     switch (video_type) {
         case HDMI_DRV: hdmi_reclock(); break;

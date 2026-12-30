@@ -45,8 +45,13 @@ extern "C" FATFS* get_mount_fs() { // only one FS is supported for now
 static int drv = DEFAULT_VIDEO_DRIVER;
 static bool drv_selected = false; // by a key, DRIVER from config.sys is not used in this case
 static bool drv_builtin_only = false; // [F8]: do not load a driver from the SD card
+#define SAVED_PAL 0x100
+
+// the current output, it may be selected by DRIVER from config.sys too
 extern "C" int get_video_driver(void) {
-    return drv;
+    const int output = graphics_get_output();
+    if (output == NO_DRV) return drv;
+    return output == SOFTTV_DRV && tv_is_pal() ? output | SAVED_PAL : output;
 }
 extern "C" volatile bool reboot_is_requested;
 
@@ -169,7 +174,7 @@ static void load_video_driver(const char* name) {
         start_screen();
         return;
     }
-    goutf("%s: the built-in video driver is used\n", found ? "Error" : name);
+    goutf(found ? "%s: error, the built-in video driver is used\n" : "%s is not found, the built-in video driver is used\n", name);
     if (found || !by_output) sleep_ms(3000); // the screen may be redrawn by COMSPEC
 }
 
@@ -209,6 +214,9 @@ static void load_config_sys() {
                 continue;
             } else if (strcmp(t, "DRIVER") == 0) {
                 driver = v;
+                continue;
+            } else if (strcmp(t, "TV") == 0) { // system of the software composite
+                if (strcmp(v, "PAL") == 0) tv_set_pal(true);
                 continue;
             } else if (strcmp(t, "CPU") == 0) {
                 int cpu = atoi(v);
@@ -251,7 +259,43 @@ extern "C" void show_logo(bool with_top) {
     graphics_set_con_color(7, 0); // TODO: config
 }
 
+#ifndef HDMI_ONLY
+static uint32_t read_output_pins(void) {
+    sleep_ms(33);
+    return (gpio_get_all() >> VGA_BASE_PIN) & 3;
+}
+
+// VGA or HDMI is connected: the first 2 pins are joined by the resistors of VGA DAC, a monitor pulls them down (VGA)
+// or up (HDMI). The same method is used by M-OS for RP2350. The default output is kept, if the result is not certain
+static void detect_output(void) {
+    const uint pin0 = VGA_BASE_PIN;
+    const uint pin1 = VGA_BASE_PIN + 1;
+    gpio_init_mask(3u << pin0); // inputs
+    gpio_pull_down(pin0);
+    gpio_pull_down(pin1);
+    const uint32_t down = read_output_pins();
+    gpio_pull_up(pin0);
+    gpio_pull_up(pin1);
+    const uint32_t up = read_output_pins();
+    if (down == up && (up == 0 || up == 3)) {
+        // is the level of the first pin able to change the second one?
+        if (!up) gpio_pull_down(pin1);
+        gpio_put(pin0, !up);
+        gpio_set_dir(pin0, GPIO_OUT);
+        const bool linked = (read_output_pins() >> 1) != (up & 1);
+        if (up) drv = linked ? VGA_DRV : HDMI_DRV;
+        else if (!linked) drv = VGA_DRV;
+    }
+    gpio_init_mask(3u << pin0);
+    gpio_disable_pulls(pin0); // they disturb HDMI
+    gpio_disable_pulls(pin1);
+}
+#endif
+
 static void startup_vga(void) {
+#ifndef HDMI_ONLY
+    if (!drv_selected && drv != RGB_DRV) detect_output();
+#endif
     graphics_init(drv);
     graphics_set_mode(graphics_get_default_mode());
     multicore_launch_core1(render_core);
@@ -330,11 +374,14 @@ static void selectDRV2(void) {
 static void restore_saved_driver(void) {
 #ifndef HDMI_ONLY
     const int saved = (int)launcher_saved_video_driver();
-    switch(saved) {
+    switch(saved & ~SAVED_PAL) {
         case VGA_DRV:
         case HDMI_DRV:
         case RGB_DRV:
-            drv = saved;
+        case SOFTTV_DRV:
+            drv = saved & ~SAVED_PAL;
+            tv_set_pal(saved & SAVED_PAL);
+            drv_selected = true;
             break;
     }
 #endif
@@ -370,9 +417,10 @@ static kbd_state_t* process_input_on_boot() {
             drv_builtin_only = true; // an output may be selected too
         }
 #ifndef HDMI_ONLY
-        if (sc >= 0x02 && sc <= 0x05) { // 1 - VGA, 2 - HDMI, 3 - RGB, 4 - software composite
-            static const uint8_t outputs[] = { VGA_DRV, HDMI_DRV, RGB_DRV, SOFTTV_DRV };
+        if (sc >= 0x02 && sc <= 0x06) { // 1 - VGA, 2 - HDMI, 3 - RGB, 4 - software composite, 5 - the same, PAL
+            static const uint8_t outputs[] = { VGA_DRV, HDMI_DRV, RGB_DRV, SOFTTV_DRV, SOFTTV_DRV };
             drv = outputs[sc - 0x02];
+            tv_set_pal(sc == 0x06);
             drv_selected = true;
             break;
         }

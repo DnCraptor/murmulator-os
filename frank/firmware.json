@@ -22,7 +22,7 @@
       "excerpt": "For boards with a Raspberry Pi Pico (RP2040): a DOS-like command line, a two-panel file manager and programs on the SD card.",
       "summary": "An operating system for boards with a Raspberry Pi Pico (RP2040): a DOS-like command line, a two-panel file manager and programs on the SD card. It flashes and starts other firmware from the SD card and stays installed itself. Copy the MOS folder from mos.zip of the same release to the SD card.",
       "highlights": [
-        "VGA, HDMI and TV (RGB) are in one file, another output is selected by a key on start. The Olimex PICO-PC build has HDMI only.",
+        "VGA, HDMI and TV (RGB or composite, NTSC and PAL) are in one file. VGA or HDMI is detected on start, TV is selected by a key. The Olimex PICO-PC build has HDMI only.",
         "File manager with a viewer and an editor (mc).",
         "Other firmware is flashed from the SD card, emulators with embedded pico-launcher return the choice to the OS.",
         "BASIC, MP3 and WAV players.",
@@ -33,7 +33,7 @@
       "excerpt": "Для плат с Raspberry Pi Pico (RP2040): командная строка, как в DOS, двухпанельный файловый менеджер и программы на SD-карте.",
       "summary": "Операционная система для плат с Raspberry Pi Pico (RP2040): командная строка, как в DOS, двухпанельный файловый менеджер и программы на SD-карте. Прошивает и запускает другие прошивки с SD-карты, а сама остаётся на месте. Папку MOS из mos.zip того же релиза нужно скопировать на SD-карту.",
       "highlights": [
-        "VGA, HDMI и телевизор (RGB) - в одном файле, другой выход выбирается клавишей при старте. В сборке для Olimex PICO-PC - только HDMI.",
+        "VGA, HDMI и телевизор (RGB или композит, NTSC и PAL) - в одном файле. VGA или HDMI определяется при старте, телевизор выбирается клавишей. В сборке для Olimex PICO-PC - только HDMI.",
         "Файловый менеджер с просмотром и редактором (mc).",
         "Прошивает другие прошивки с SD-карты, эмуляторы со встроенным pico-launcher передают выбор ОС.",
         "BASIC, проигрыватели MP3 и WAV.",
@@ -44,7 +44,7 @@
       "excerpt": "Для плат із Raspberry Pi Pico (RP2040): командний рядок, як у DOS, двопанельний файловий менеджер і програми на SD-картці.",
       "summary": "Операційна система для плат із Raspberry Pi Pico (RP2040): командний рядок, як у DOS, двопанельний файловий менеджер і програми на SD-картці. Прошиває та запускає інші прошивки з SD-картки, а сама лишається на місці. Теку MOS із mos.zip того самого релізу треба скопіювати на SD-картку.",
       "highlights": [
-        "VGA, HDMI і телевізор (RGB) - в одному файлі, інший вихід обирається клавішею під час старту. У збірці для Olimex PICO-PC - лише HDMI.",
+        "VGA, HDMI і телевізор (RGB або композит, NTSC і PAL) - в одному файлі. VGA або HDMI визначається під час старту, телевізор обирається клавішею. У збірці для Olimex PICO-PC - лише HDMI.",
         "Файловий менеджер із переглядом і редактором (mc).",
         "Прошиває інші прошивки з SD-картки, емулятори з вбудованим pico-launcher передають вибір ОС.",
         "BASIC, програвачі MP3 і WAV.",
@@ -55,7 +55,7 @@
       "excerpt": "Для плат з Raspberry Pi Pico (RP2040): камандны радок, як у DOS, двухпанэльны файлавы менеджар і праграмы на SD-картцы.",
       "summary": "Аперацыйная сістэма для плат з Raspberry Pi Pico (RP2040): камандны радок, як у DOS, двухпанэльны файлавы менеджар і праграмы на SD-картцы. Прашывае і запускае іншыя прашыўкі з SD-карткі, а сама застаецца на месцы. Папку MOS з mos.zip таго ж рэлізу трэба скапіраваць на SD-картку.",
       "highlights": [
-        "VGA, HDMI і тэлевізар (RGB) - у адным файле, іншы выхад выбіраецца клавішай пры старце. У зборцы для Olimex PICO-PC - толькі HDMI.",
+        "VGA, HDMI і тэлевізар (RGB або кампазіт, NTSC і PAL) - у адным файле. VGA або HDMI вызначаецца пры старце, тэлевізар выбіраецца клавішай. У зборцы для Olimex PICO-PC - толькі HDMI.",
         "Файлавы менеджар з праглядам і рэдактарам (mc).",
         "Прашывае іншыя прашыўкі з SD-карткі, эмулятары з убудаваным pico-launcher перадаюць выбар АС.",
         "BASIC, прайгравальнікі MP3 і WAV.",
@@ -66,7 +66,7 @@
       "excerpt": "Für Platinen mit Raspberry Pi Pico (RP2040): Kommandozeile wie in DOS, Dateimanager mit zwei Fenstern und Programme auf der SD-Karte.",
       "summary": "Betriebssystem für Platinen mit Raspberry Pi Pico (RP2040): Kommandozeile wie in DOS, Dateimanager mit zwei Fenstern und Programme auf der SD-Karte. Es flasht und startet andere Firmware von der SD-Karte und bleibt dabei installiert. Den Ordner MOS aus mos.zip derselben Version auf die SD-Karte kopieren.",
       "highlights": [
-        "VGA, HDMI und Fernseher (RGB) in einer Datei, ein anderer Ausgang wird beim Start per Taste gewählt. Die Version für Olimex PICO-PC hat nur HDMI.",
+        "VGA, HDMI und Fernseher (RGB oder Composite, NTSC und PAL) in einer Datei. VGA oder HDMI wird beim Start erkannt, der Fernseher per Taste gewählt. Die Version für Olimex PICO-PC hat nur HDMI.",
         "Dateimanager mit Betrachter und Editor (mc).",
         "Flasht andere Firmware von der SD-Karte, Emulatoren mit eingebautem pico-launcher übergeben die Auswahl an das System.",
         "BASIC, MP3- und WAV-Player.",
@@ -83,7 +83,7 @@
       "title": "Murmulator OS",
       "description": "OS with a DOS-like command line and a two-panel file manager. Flashes firmware from the SD card, runs programs, plays MP3 and WAV.",
       "launcher": false,
-      "controls": "On start: TAB or A - second output, B - RGB, F8 - built-in video driver."
+      "controls": "On start: 1 - VGA, 2 - HDMI, 3 - RGB, 4 - composite NTSC, 5 - composite PAL, F8 - built-in video driver."
     }
   ],
   "files": [
@@ -97,11 +97,11 @@
     },
     {
       "match": "*-VGA-HDMI-RGB-*",
-      "video": "VGA + HDMI + RGB TV"
+      "video": "VGA + HDMI + RGB/CVBS TV"
     },
     {
       "match": "*-HDMI-VGA-RGB-*",
-      "video": "HDMI + VGA + RGB TV"
+      "video": "HDMI + VGA + RGB/CVBS TV"
     }
   ]
 }

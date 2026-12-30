@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.6.0<br/>
+Murmulator OS v.0.6.1<br/>
 <br/>
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -34,7 +34,7 @@ Copy the .uf2 file for your board to the Raspberry Pi Pico started in the BOOTSE
 
 Name of the file: `<board>-murmulator-os-<outputs>-<sound>-<version>.uf2`<br/>
 `I2S` - I2S DAC (TDA1387), `PWM` - without DAC.<br/>
-The first of the outputs is the default one: `VGA-HDMI-RGB` or `HDMI-VGA-RGB`. All of them are in the same file, another one is selected by a key on start (see "Boot-loader mode").<br/>
+VGA or HDMI is detected on start. The first of the outputs is the default one: `VGA-HDMI-RGB` or `HDMI-VGA-RGB`, it is used, if nothing is detected. All of them and the software composite TV are in the same file, another one is selected by a key on start (see "Video drivers").<br/>
 M-OS v.0.5.2 or later is updated from `mc` too: [ENTER] on the `*-murmulator-os-*.uf2` file. To update an older version, use the BOOTSEL mode.<br/>
 <br/>
 # Boards
@@ -191,6 +191,7 @@ PATH - list of directories to lookup for applications (after BASE and CD)<br/>
 Directories in the config.sys are counted from the root of SD-card.<br/>
 GMODE - set initial graphics mode<br/>
 DRIVER - file of the video driver, `/MOS/vga.drv`, `/MOS/hdmi.drv`, `/MOS/rgb.drv` or `/MOS/softtv.drv` is used by default (see "Video drivers")<br/>
+TV - system of the software composite TV: `NTSC` (default) or `PAL`<br/>
 CPU - set initial CPU freq. in MHz (see `cpu`)<br/>
 TEMP - specify a folder with temporary files<br/>
 
@@ -198,8 +199,9 @@ TEMP - specify a folder with temporary files<br/>
 The firmware contains simple drivers for VGA, HDMI, TV (RGB) and software composite TV with one text mode for each of them. Since v.0.5.0 all of other modes are in the drivers on the SD-card: `vga.drv`, `hdmi.drv`, `rgb.drv` and `softtv.drv` in /MOS folder. The file for the current output is loaded on start and replaces the built-in driver. If there is no such file or it is not able to start, the built-in driver stays.<br/>
 `DRIVER=/MOS/my.drv` in the config.sys selects another driver. It is ignored, when the output is selected by a key on start: a driver for this output is used.<br/>
 Press [F8] and hold on the Murmulator reset or power-on, to start with the built-in driver, for example in case there is no picture with the loaded one.<br/>
-Press [1], [2], [3] or [4] and hold on the Murmulator reset or power-on, to select VGA, HDMI, RGB or SOFTTV. `DRIVER=/MOS/softtv.drv` in the config.sys does it without a key.<br/>
-Software composite TV (SOFTTV, based on `tv-software` of pico-launcher) is NTSC. The signal is on the pins of VGA/RGB, as in the TV-SOFT builds of the other firmwares for Murmulator. Text is black and white, since color makes thin letters unreadable; 320x240 graphics of `softtv.drv` is in color.<br/>
+VGA or HDMI is detected on start by the connected monitor, as M-OS for RP2350 does. If the result is not certain, for example the monitor is off, the default output of the build is used. An output selected by a key or by DRIVER has priority.<br/>
+Press [1], [2], [3], [4] or [5] and hold on the Murmulator reset or power-on, to select VGA, HDMI, RGB, SOFTTV or SOFTTV in PAL. `DRIVER=/MOS/softtv.drv` in the config.sys does it without a key.<br/>
+Software composite TV (SOFTTV, based on `tv-software` of pico-launcher) is NTSC, or PAL by `TV=PAL` in the config.sys or by [5] on start. The signal is on the pins of VGA/RGB, as in the TV-SOFT builds of the other firmwares for Murmulator. Text is black and white, since color makes thin letters unreadable; 320x240 graphics of `softtv.drv` is in color.<br/>
 
 # Boot-loader mode
 If uf2 application was started from M-OS, and such application is not designed for M-OS, it is possible to return to M-OS only via reboot:<br/>
@@ -223,8 +225,7 @@ Since v.0.3.7 M-OS is a boot owner for firmwares with embedded [pico-launcher](h
 
 # TODO
 - [ ] PCp1 builds, and VGA, RGB and sound of m2p1 builds are not tested on hardware
-- [ ] VGA or HDMI is not detected on start, as M-OS for RP2350 does: a build with the wrong default output shows no picture. Keys on start and `DRIVER=` should have priority over the detection
-- [ ] Software composite TV (SOFTTV) is not tested on hardware
+- [ ] v.0.6.1: software composite TV (SOFTTV, NTSC and PAL) and detection of VGA or HDMI on start are not tested on hardware
 - [ ] TFT ST7789 and ILI9341: there is no driver for M-OS, only the pins are described in CMakeLists.txt
 - [ ] m2p1: PSRAM is not supported, there are no `PSRAM_PIN_*` for this board in CMakeLists.txt
 - [ ] PCp1: USB keyboards are not supported

@@ -1,4 +1,4 @@
-// TV outputs: RGB (PAL timing) with composite sync and software composite (NTSC)
+// TV outputs: RGB (PAL timing) with composite sync and software composite (NTSC, PAL)
 #include <hardware/clocks.h>
 #include <pico/time.h>
 #include "FreeRTOS.h"
@@ -67,19 +67,26 @@ static uint16_t __scratch_y("palette_conv") conv_color[256] __attribute__((align
 static repeating_timer_t video_timer;
 
 // Software composite: 4 samples per period of the color subcarrier, 6-bit DAC is made of pins of RGB
-#define CVBS_LINE_SIZE 910 // 63.6 us
-#define CVBS_SYNC_SIZE 64
-#define CVBS_BURST 76
-#define CVBS_IMAGE 212 // 320 pixels, 2 samples each
 #define CVBS_COLORS 256
 #define CVBS_DAC(x) (0x40 | (((x) << 2) & 0x30) | (((x) >> 2) & 0x0C) | ((x) & 3)) // without sync
 #define CVBS_BLANK 15
-#define CVBS_BLACK 17
-#define CVBS_WHITE 43 // above the black one
 #define CVBS_CHROMA 15
+#define CVBS_BURST 7
 
-static uint32_t* cvbs_colors = 0; // samples of the colors, then the text palette without chroma
-static uint32_t cvbs_burst;
+typedef struct {
+    uint16_t lines, size, sync, burst, burst_size, image, image_size; // in samples, burst and image are aligned
+    uint8_t black, white, chroma; // the white level is above the black one
+    uint8_t phase; // the shift of the subcarrier for each line, samples
+} cvbs_t;
+
+static const cvbs_t cvbs_ntsc = { 525, 910, 64, 76, 36, 212, 640, 17, 43, 22, 2 }; // 63.6 us, 227.5 periods
+static const cvbs_t cvbs_pal = { 625, 1135, 84, 100, 40, 248, 800, 15, 40, 20, 3 }; // 64 us, 283.75 periods
+
+static cvbs_t cvbs; // the current one, in RAM for the interrupt
+static bool is_pal = false;
+// 4 samples for each of the colors, 16 text colors without chroma, then the colors for lines with inverted V (PAL)
+static uint32_t* cvbs_colors = 0;
+static uint32_t cvbs_burst[2];
 static const graphics_state_t* cvbs_state;
 
 void tv_set_palette(uint8_t i, uint32_t color888) {
@@ -95,8 +102,9 @@ void tv_set_palette(uint8_t i, uint32_t color888) {
 }
 
 // Halves of the lines with frame sync: 0 - |___|--, 1 - |_|----, 2 - |__|---, 3 - ------
-static void __time_critical_func(sync_line)(uint8_t* p, uint32_t types, uint32_t half, uint32_t sync_size, uint32_t levels) {
-    for (int i = 2; i--; types >>= 2, p += half) {
+static void __time_critical_func(sync_line)(uint8_t* p, uint32_t types, uint32_t size, uint32_t sync_size, uint32_t levels) {
+    uint32_t half = size >> 1;
+    for (int i = 2; i--; types >>= 2, p += half, half = size - half) {
         const uint32_t type = types & 3;
         const uint32_t sync = type == 0 ? half - sync_size : type == 1 ? sync_size / 2 : type == 2 ? sync_size : 0;
         video_fill(p, levels >> 8, sync);
@@ -116,26 +124,37 @@ static uint8_t* __time_critical_func(next_line)(void) {
     return p;
 }
 
+// types of halves of the line for 625 lines: first | second << 2, -1 - there is no frame sync
+static int32_t __time_critical_func(line_type_625)(uint32_t line) {
+    if (line < 5) return (0x55400u >> (line * 4)) & 15;
+    if (line >= 310 && line < 318) return (0xD5500155u >> ((line - 310) * 4)) & 15;
+    return line == 622 ? 6 : -1;
+}
+
+static uint32_t __time_critical_func(line_y_625)(uint32_t line) {
+    return line < 310 ? line - (23 + 24) : line < 622 ? line - (335 + 24) : 240;
+}
+
+static int32_t __time_critical_func(line_type_525)(uint32_t line) {
+    if (line < 9) return line < 3 || line > 5 ? 5 : 0;
+    if (line >= 262 && line < 268) return (0x001556u >> ((line - 262) * 4)) & 15;
+    if (line >= 268 && line < 272) return (0xD554u >> ((line - 268) * 4)) & 15;
+    return -1;
+}
+
 //основная функция заполнения буферов видеоданных
 static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) {
     static uint32_t line = 0;
     uint8_t* p;
     while ((p = next_line())) {
         if (++line == N_LINES) line = 0;
-        int32_t type = -1; // types of halves: first | second << 2
-        if (line < 5) {
-            type = (0x55400u >> (line * 4)) & 15;
-        } else if (line >= 310 && line < 318) {
-            type = (0xD5500155u >> ((line - 310) * 4)) & 15;
-        } else if (line == 622) {
-            type = 6;
-        }
+        const int32_t type = line_type_625(line);
         if (type >= 0) {
-            sync_line(p, type, LINE_SIZE / 2, SYNC_SIZE, SYNC << 8 | NO_SYNC);
+            sync_line(p, type, LINE_SIZE, SYNC_SIZE, SYNC << 8 | NO_SYNC);
             continue;
         }
         video_fill(p, SYNC, SYNC_SIZE);
-        const uint32_t y = line < 310 ? line - (23 + 24) : line < 622 ? line - (335 + 24) : 240;
+        const uint32_t y = line_y_625(line);
         const video_renderer_fn renderer = video_renderer;
         if (y < 240 && renderer && renderer(p + IMAGE_SHIFT, y)) {
             video_fill(p + SYNC_SIZE, NO_SYNC, IMAGE_SHIFT - SYNC_SIZE);
@@ -147,50 +166,76 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
     return true;
 }
 
+// Pixels are replaced by samples of their colors, the source is always ahead of the destination.
+// Phase of the samples is the same for all of words of the line
+static void __time_critical_func(cvbs_image)(uint32_t* out, const uint8_t* src, const uint32_t* colors, uint32_t shift) {
+    const uint8_t* const end = src + 320;
+    const uint32_t back = (32 - shift) & 31;
+    #define PIXEL(name) uint32_t name = colors[*src++]; name = name >> shift | name << back
+    if (cvbs.image_size == 640) { // 2 samples for each pixel
+        while (src != end) {
+            PIXEL(c0);
+            PIXEL(c1);
+            *out++ = (c0 & 0xFFFF) | (c1 & 0xFFFF0000);
+        }
+        return;
+    }
+    while (src != end) { // 5 samples for 2 pixels
+        PIXEL(c0);
+        PIXEL(c1);
+        PIXEL(c2);
+        PIXEL(c3);
+        PIXEL(c4);
+        *out++ = (c0 & 0xFFFFFF) | (c1 & 0xFF000000);
+        *out++ = (c1 & 0xFF) | (c2 & 0xFFFFFF00);
+        *out++ = (c3 & 0xFFFF) | (c4 & 0xFFFF0000);
+        PIXEL(c5);
+        PIXEL(c6);
+        PIXEL(c7);
+        *out++ = (c4 & 0xFF) | (c5 & 0xFFFF00) | (c6 & 0xFF000000);
+        *out++ = (c6 & 0xFFFF) | (c7 & 0xFFFF0000);
+    }
+    #undef PIXEL
+}
+
 static bool __time_critical_func(video_timer_callback_cvbs)(repeating_timer_t* rt) {
     static uint32_t line = 0;
-    static uint32_t phase = 0; // there are 227.5 periods of the subcarrier in the line
+    static uint32_t phase = 0; // of the subcarrier, samples
+    static uint32_t inverted = 0; // V, for PAL
     uint8_t* p;
     while ((p = next_line())) {
-        if (++line == 525) line = 0;
-        phase ^= 1;
-        int32_t type = -1;
-        if (line < 9) {
-            type = line < 3 || line > 5 ? 5 : 0;
-        } else if (line >= 262 && line < 268) {
-            type = (0x001556u >> ((line - 262) * 4)) & 15;
-        } else if (line >= 268 && line < 272) {
-            type = (0xD554u >> ((line - 268) * 4)) & 15;
-        }
+        if (++line >= cvbs.lines) line = 0;
+        phase = (phase + cvbs.phase) & 3;
+        const bool pal = cvbs.phase & 1;
+        if (pal) inverted ^= 1;
+        else inverted = 0;
+        const int32_t type = pal ? line_type_625(line) : line_type_525(line);
         if (type >= 0) {
-            sync_line(p, type, CVBS_LINE_SIZE / 2, CVBS_SYNC_SIZE, CVBS_DAC(CVBS_BLANK));
+            sync_line(p, type, cvbs.size, cvbs.sync, CVBS_DAC(CVBS_BLANK));
             continue;
         }
         const bool text = cvbs_state->bitness == 16; // letters are not readable with the color subcarrier
-        video_fill(p, 0, CVBS_SYNC_SIZE);
-        video_fill(p + CVBS_SYNC_SIZE, CVBS_DAC(CVBS_BLANK), CVBS_IMAGE - CVBS_SYNC_SIZE);
+        const uint32_t shift = phase * 8;
+        const uint32_t image = cvbs.image;
+        const uint32_t image_size = cvbs.image_size;
+        video_fill(p, 0, cvbs.sync);
+        video_fill(p + cvbs.sync, CVBS_DAC(CVBS_BLANK), image - cvbs.sync);
         if (!text) {
-            const uint32_t burst = phase ? cvbs_burst >> 16 | cvbs_burst << 16 : cvbs_burst;
-            for (uint32_t i = 0; i < 9; ++i) ((volatile uint32_t*)(p + CVBS_BURST))[i] = burst;
+            uint32_t burst = cvbs_burst[inverted];
+            burst = burst >> shift | burst << ((32 - shift) & 31);
+            volatile uint32_t* b = (volatile uint32_t*)(p + cvbs.burst);
+            for (uint32_t i = cvbs.burst_size / 4; i--; ) *b++ = burst;
         }
-        uint8_t* out = p + CVBS_IMAGE;
-        const uint32_t y = line < 262 ? line - 20 : line - 282;
+        uint8_t* out = p + image;
+        uint8_t* src = out + image_size - 320;
+        const uint32_t y = pal ? line_y_625(line) : line < 262 ? line - 20 : line - 282;
         const video_renderer_fn renderer = video_renderer;
-        if (y < 240 && renderer && renderer(out + 320, y)) {
-            // each pixel is replaced by 2 samples, the source is always ahead of the destination
-            const uint8_t* src = out + 320;
-            const uint16_t* colors = (const uint16_t*)(cvbs_colors + (text ? CVBS_COLORS - 200 : 0)) + phase;
-            const int32_t next = phase ? -1 : 1;
-            for (uint32_t i = 160; i--; out += 4) {
-                const uint32_t c0 = *src++;
-                const uint32_t c1 = *src++;
-                ((uint16_t*)out)[0] = colors[c0 * 2];
-                ((uint16_t*)out)[1] = colors[(int32_t)(c1 * 2) + next];
-            }
+        if (y < 240 && renderer && renderer(src, y)) {
+            cvbs_image((uint32_t*)out, src, cvbs_colors + (text ? CVBS_COLORS - 200 : inverted ? CVBS_COLORS + 16 : 0), shift);
         } else {
-            video_fill(out, CVBS_DAC(CVBS_BLACK), 640);
+            video_fill(out, CVBS_DAC(cvbs.black), image_size);
         }
-        video_fill(p + CVBS_IMAGE + 640, CVBS_DAC(CVBS_BLANK), CVBS_LINE_SIZE - CVBS_IMAGE - 640);
+        video_fill(out + image_size, CVBS_DAC(CVBS_BLANK), cvbs.size - image - image_size);
     }
     return true;
 }
@@ -203,28 +248,41 @@ static uint32_t cvbs_sample(int32_t y, int32_t c) {
     return CVBS_DAC(y);
 }
 
-// chroma: 0 - black and white
+// a, b - chroma in the samples 0 and 1, it is opposite in 2 and 3
+static uint32_t cvbs_samples(int32_t y, int32_t a, int32_t b) {
+    return cvbs_sample(y, a) | cvbs_sample(y, b) << 8 | cvbs_sample(y, -a) << 16 | cvbs_sample(y, -b) << 24;
+}
+
+// chroma: 0 - black and white, < 0 - inverted V
 static uint32_t cvbs_color(uint32_t color888, int32_t chroma) {
     const int32_t B = color888 & 0xff;
     const int32_t G = color888 >> 8 & 0xff;
     const int32_t R = color888 >> 16 & 0xff;
     const int32_t Y = (306 * R + 601 * G + 117 * B) >> 10;
-    const int32_t Q = (423 * (B - Y) + 489 * (R - Y)) * chroma / (1024 * 255);
-    const int32_t I = (753 * (R - Y) - 274 * (B - Y)) * chroma / (1024 * 255);
-    const int32_t y = CVBS_BLACK + Y * CVBS_WHITE / 255;
-    return cvbs_sample(y, -I) | cvbs_sample(y, -Q) << 8 | cvbs_sample(y, I) << 16 | cvbs_sample(y, Q) << 24;
+    const int32_t y = cvbs.black + Y * cvbs.white / 255;
+    const int32_t k = chroma < 0 ? -chroma : chroma;
+    if (is_pal) { // V, U
+        return cvbs_samples(y, 898 * (R - Y) * chroma / (1024 * 255), 505 * (B - Y) * k / (1024 * 255));
+    }
+    const int32_t Q = (423 * (B - Y) + 489 * (R - Y)) * k / (1024 * 255);
+    const int32_t I = (753 * (R - Y) - 274 * (B - Y)) * k / (1024 * 255);
+    return cvbs_samples(y, -I, -Q);
 }
 
 static bool cvbs_init(void) {
+    cvbs = is_pal ? cvbs_pal : cvbs_ntsc;
     cvbs_state = get_graphics_state();
-    cvbs_colors = (uint32_t*)pvPortMalloc((CVBS_COLORS + 16) * sizeof(uint32_t));
+    cvbs_colors = (uint32_t*)pvPortMalloc((is_pal ? CVBS_COLORS * 2 + 16 : CVBS_COLORS + 16) * sizeof(uint32_t));
     if (!cvbs_colors) return false;
-    for (int i = 0; i < CVBS_COLORS; ++i) cvbs_colors[i] = cvbs_color(i * 0x010101, 0);
-    for (int i = 0; i < 16; ++i) {
-        cvbs_colors[200 + i] = cvbs_color(video_text_colors[i], CVBS_CHROMA * 3 / 2);
-        cvbs_colors[CVBS_COLORS + i] = cvbs_color(video_text_colors[i], 0);
+    for (int t = 0; t <= is_pal; ++t) {
+        uint32_t* const colors = cvbs_colors + (t ? CVBS_COLORS + 16 : 0);
+        const int32_t chroma = t ? -cvbs.chroma : cvbs.chroma;
+        for (int i = 0; i < CVBS_COLORS; ++i) colors[i] = cvbs_color(i * 0x010101, 0);
+        for (int i = 0; i < 16; ++i) colors[200 + i] = cvbs_color(video_text_colors[i], chroma);
     }
-    cvbs_burst = CVBS_DAC(CVBS_BLANK - 7) * 0x01000001u | CVBS_DAC(CVBS_BLANK + 7) * 0x00010100u;
+    for (int i = 0; i < 16; ++i) cvbs_colors[CVBS_COLORS + i] = cvbs_color(video_text_colors[i], 0);
+    cvbs_burst[0] = is_pal ? cvbs_samples(CVBS_BLANK, CVBS_BURST, -CVBS_BURST) : cvbs_samples(CVBS_BLANK, -CVBS_BURST, CVBS_BURST);
+    cvbs_burst[1] = cvbs_samples(CVBS_BLANK, -CVBS_BURST, -CVBS_BURST);
     return true;
 }
 
@@ -263,7 +321,8 @@ static void rgb_conv_start(void) {
 
 //выделение и настройка общих ресурсов: 4 DMA канала, 2 PIO программы и 2 SM (композит - 2 канала, 1 программа и 1 SM)
 bool tv_start(bool composite) {
-    const uint32_t stride = composite ? (CVBS_LINE_SIZE + 3) & ~3 : LINE_SIZE;
+    const uint32_t line_size = !composite ? LINE_SIZE : is_pal ? cvbs_pal.size : cvbs_ntsc.size;
+    const uint32_t stride = (line_size + 3) & ~3;
     lines_buf = (uint8_t*)pvPortMalloc(N_LINE_BUF * stride);
     if (!lines_buf) return false;
     if (composite && !cvbs_init()) {
@@ -301,7 +360,7 @@ bool tv_start(bool composite) {
     //основной рабочий канал
     const int sm = composite ? SM_video : SM_conv;
     video_dma_setup(dma_chan, dma_chan_ctrl, DMA_SIZE_8, true, pio_get_dreq(PIO_VIDEO, sm, true),
-        &PIO_VIDEO->txf[sm], lines_buf, composite ? CVBS_LINE_SIZE : LINE_SIZE);
+        &PIO_VIDEO->txf[sm], lines_buf, line_size);
     //контрольный канал для основного
     video_dma_setup(dma_chan_ctrl, dma_chan, DMA_SIZE_32, true, DREQ_FORCE,
         &dma_hw->ch[dma_chan].read_addr, rd_addr_DMA_CTRL, 1);
@@ -338,8 +397,23 @@ void tv_stop(void) {
 
 void tv_reclock(void) {
     if (SM_video < 0) return;
-    // 8 bits of the fraction: 315 / 22 MHz (4 periods of the subcarrier) or 44.8 / 3 MHz
+    // 8 bits of the fraction: 4 periods of the subcarrier (17.734475 or 315 / 22 MHz) or 44.8 / 3 MHz
     const uint32_t hz = clock_get_hz(clk_sys);
-    const uint32_t div = cvbs_colors ? (hz / 1000 * 704 + 39375 / 2) / 39375 : hz * 3 / 175000;
+    const uint32_t khz = hz / 1000;
+    const uint32_t div = !cvbs_colors ? hz * 3 / 175000 :
+        is_pal ? (khz * 2048 + 141876 / 2) / 141876 : (khz * 704 + 39375 / 2) / 39375;
     pio_sm_set_clkdiv_int_frac(PIO_VIDEO, SM_video, div >> 8, div & 0xFF);
+}
+
+void tv_set_pal(bool pal) {
+    if (is_pal == pal) return;
+    is_pal = pal;
+    if (cvbs_colors) { // to be restarted
+        tv_stop();
+        tv_start(true);
+    }
+}
+
+bool tv_is_pal(void) {
+    return is_pal;
 }

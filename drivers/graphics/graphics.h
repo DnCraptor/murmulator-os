@@ -20,7 +20,11 @@ extern "C" {
 
 int graphics_get_default_mode(void);
 /// starts the built-in driver for the specified video output
+/// system of the software composite TV: PAL or NTSC (default), it may be changed at any time
+void tv_set_pal(bool pal);
+bool tv_is_pal(void);
 void graphics_init(int drv_type);
+int graphics_get_output(void); // type of the current driver
 /// to be called after a change of the CPU freq.
 void graphics_reclock(void);
 void graphics_set_buffer(uint8_t* buffer);
