@@ -694,6 +694,7 @@ static void vAppDetachedTask(void *pv) {
 }
 
 void exec(cmd_ctx_t* ctx) {
+    cmd_ctx_t* const first = ctx;
     do {
         cmd_ctx_t* pipe_ctx = ctx->next;
         #if DEBUG_APP_LOAD
@@ -726,8 +727,8 @@ void exec(cmd_ctx_t* ctx) {
             goutf("EXEC [%p] <<\n", ctx);
             #endif
         }
-        if (ctx != get_cmd_startup_ctx()) { // was created for the pipe
-            vTaskSetThreadLocalStoragePointer(xTaskGetCurrentTaskHandle(), 0, get_cmd_startup_ctx());
+        if (ctx != first) { // was created for the pipe
+            vTaskSetThreadLocalStoragePointer(xTaskGetCurrentTaskHandle(), 0, first);
             remove_ctx(ctx);
         }
         ctx = pipe_ctx;

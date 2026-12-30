@@ -292,7 +292,7 @@ int __getc(FIL* f) {
 //    if (f_eof(f)) return -1; // TODO: ensure
     char res[1] = {0};
     UINT br;
-    if (FR_OK != f_read(f, res, 1, &br)) {
+    if (FR_OK != f_read(f, res, 1, &br) || !br) { // error or end of file/pipe
         return -1;
     }
     return res[0];
