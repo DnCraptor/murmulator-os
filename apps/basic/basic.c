@@ -829,7 +829,7 @@ inline static char autorun() {
 	} 
 /* autorun from a given command line argument, if we have one */
 #ifdef HASARGS
-	if (bargc > 0 && ifileopen(bargv[1])) {
+	if (bargc > 1 && ifileopen(bargv[1])) {
 		xload(bargv[1]);
 		st = SRUN;
 		ifileclose();
@@ -1730,7 +1730,7 @@ static void getstring(bstring_t* strp, name_t* name, address_t b, address_t j) {
 		return;
 	}
 /* dynamically allocated strings, create on the fly */
-	if (!(ax=bfind(name))) ax=createstring(name, defaultstrdim, arraylimit);
+	if (!(ax=bfind(name))) ax=createstring(name, defaultstrdim, msarraylimits ? 0 : 1); /* one string */
 
 	if (DEBUG) {
 		outsc("** heap address "); outnumber(ax); outcr(); 
@@ -5414,7 +5414,8 @@ again:
 /* if we have no buffer or are at the end, read it and set cursor k to the beginning */
 			if (k == 0 || (address_t) buffer[0] < k) { 
 				if (prompt) showprompt();
-				(void) ins(buffer, bufsize, !!prompt); 
+				(void) ins(buffer, bufsize);
+				if (marked_to_exit) goto breakinput;
 				k = 1;
 			}
 
@@ -5423,6 +5424,7 @@ again:
 
 /* if we break, end it here */
 			if (k == -1) {
+breakinput:
 				st=SINT;
 				token=EOL;
 				goto resetinput;
@@ -5485,7 +5487,8 @@ again:
 /* now read the string inplace */
 			if (prompt) showprompt();
 #ifndef USEMEMINTERFACE	
-			newlength=ins(s.ir-1, maxlen, !!prompt);
+			newlength=ins(s.ir-1, maxlen);
+			if (marked_to_exit) goto breakinput;
 #else
 			newlength=ins(spistrbuf1, maxlen);
 
@@ -6035,6 +6038,7 @@ static void listlines(address_t b, address_t e) {
 /* wait after every line on small displays
    removed if ( dspactive() && (dsp_rows < 10) ){ if ( inch() == 27 ) break;} */
 				if (dspactive() && dspwaitonscroll() == 27) break;
+				if (marked_to_exit) break; /* Ctrl+C */
 			}
 		}
 		if (here == top && oflag) outputtoken();
@@ -6123,7 +6127,8 @@ undo: /* this is the undo point */
 		outcr();
 
 /* get a bunch of editing commands and process them*/
-		i = ins(sbuffer, SBUFSIZE, true);
+		i = ins(sbuffer, SBUFSIZE);
+		if (marked_to_exit) goto endnosave;
 		for (k = 1; k <= i; ++k) {
 			ch = sbuffer[k];
 			if ( ch == 'q' ) { /* quit the editor*/
@@ -6801,6 +6806,7 @@ static void xsave() {
 		
 /* the core save - xlist() not used any more */
 		ert=0; /* reset error to trap file problems */
+		ioer=0;
 		here2=here;
 		here=0;
 		gettoken();
@@ -6809,7 +6815,7 @@ static void xsave() {
 		#endif
 		while (here < top) {
 			outputtoken();
-			if (ert) break;
+			if (ert || ioer) break;
 			gettoken();
 			#if TRACE_PRINTF
 			printf("[xsave2] %d\n", token);
@@ -6829,7 +6835,7 @@ static void xsave() {
 		ofileclose();
 
 /* did an accident happen */
-    if (ert) { printmessage(EGENERAL); outcr();  ert=0; }
+		if (ert || ioer) { ert=0; ioer=0; error(EFILE); return; }
 	}
 
 /* and continue remembering, where we were */
@@ -6877,8 +6883,10 @@ static void xload(const char* f) {
 			if (!ifileopen(filename)) { error(EFILE); return; } 
 
 		bi=ibuffer+1;
-		while (fileavailable()) {
-			ch = fileread();
+		mem_t more;
+		do {
+			more = fileavailable();
+			ch = more ? fileread() : '\n'; /* the last line may have no end of line */
 			if (ch == '\n' || ch == '\r' || cheof(ch)) {
 				*bi = 0;
 				bi = ibuffer + 1;
@@ -6891,18 +6899,19 @@ static void xload(const char* f) {
 						ax = x;
 						storeline();
 					}
-        			if (er != 0 ) break;
-        			bi = ibuffer+1;
-        		}
-      		} else {
-        		*bi++ = ch;
-      		}
+					if (er != 0 ) break;
+				}
+				bi = ibuffer + 1;
+			} else {
+				*bi++ = ch;
+			}
 
-			if ((bi-ibuffer) > BUFSIZE) {
-        		error(EOUTOFMEMORY);
-        		break;
-      		}
-		}   	
+			if ((bi-ibuffer) >= BUFSIZE) {
+				error(EOUTOFMEMORY);
+				break;
+			}
+		} while (more);
+		if (f_error(ifile)) error(EFILE);
 		ifileclose();
 /* after a successful load we save top to the EEPROM header */
 #ifdef EEPROMMEMINTERFACE
@@ -6959,7 +6968,7 @@ static void xget(){
 	if (!USELONGJUMP && er) return;
 	/* get the data, non blocking on Arduino */
 	if ( availch() ) ch = inch();
-	else ch = -1; //0;
+	else ch = (id == ISERIAL) ? 0 : -1; /* no key is pressed : end of file */
 	/* store the data element as a number expect for */
 	assignnumber2(&lhs, ch);
 	/* but then, strings where we deliver a string with length 0 if there is no data */
@@ -7950,6 +7959,7 @@ static void xcatalog() {
 				if (rootfilesize()>0) outnumber(rootfilesize()); 
 				outcr();
 				if (dspwaitonscroll() == 27) break;
+				if (marked_to_exit) break; /* Ctrl+C */
 			}
 		}
 		rootfileclose();
@@ -8130,7 +8140,7 @@ static void xfdisk() {
 	if (args > 1) error(EORANGE);
 	if (args == 0) push(0);
 	outsc("Format disk (y/N)?");
-	(void) consins(sbuffer, SBUFSIZE, true);
+	(void) consins(sbuffer, SBUFSIZE);
 	if (sbuffer[1] == 'y') formatdisk(pop());
 	if (fsstat(1) > 0) outsc("ok\n"); else outsc("fail\n");
 #endif
@@ -9030,7 +9040,9 @@ static void xcase() {
  */
 
 static void statement(){
+#ifndef MURMULATOR
 	mem_t xc;
+#endif
 	if (DEBUG) bdebug("statement \n"); 
 /* we can long jump out out any function now, making error handling easier */
 /* if we return here with a long jump, only the error handler is triggered */
@@ -9250,7 +9262,7 @@ b:
  * for POSIXNONBLOCKING we do this in the background loop
  * to avoid slowing down 
  */
-#if defined(BREAKCHAR)
+#if defined(BREAKCHAR) && !defined(MURMULATOR) /* Ctrl+C there, see marked_to_exit */
 #ifndef POSIXNONBLOCKING
 		if (checkch() == BREAKCHAR) {
 			st=SINT; 
@@ -9334,7 +9346,7 @@ errorhandler:
 		if ((token == LINENUMBER || token == ':' || token == TNEXT) && (st == SERUN || st == SRUN)) {
 /* after is always processed before every */
 			if (after_timer.enabled && fncontext == 0) {
-				if (millis() > after_timer.last + after_timer.interval) {
+				if (millis() - after_timer.last > after_timer.interval) {
 					after_timer.enabled=0;
 					if (after_timer.type == TGOSUB) {
 						if (token == TNEXT || token == ':') here--;
@@ -9350,7 +9362,7 @@ errorhandler:
 			}
 /* periodic events */
 			if (every_timer.enabled && fncontext == 0) {
-				if (millis() > every_timer.last + every_timer.interval) {
+				if (millis() - every_timer.last > every_timer.interval) {
 						every_timer.last=millis();
 						if (every_timer.type == TGOSUB) {
 							if (token == TNEXT || token == ':') here--;
@@ -9470,6 +9482,19 @@ static void setup() {
 	breakpinbegin();
 }
 
+/*
+ *	Ctrl+C in a running program or command: back to the prompt, the program is kept.
+ *	The kill command sets SIGTERM, that ends the interpreter.
+ */
+static void breakrun() {
+	if (!marked_to_exit || exit_basic) return;
+	if (get_cmd_ctx()->stage == SIGTERM) { exit_basic = true; return; }
+	marked_to_exit = false;
+	serialflush();
+	iodefaults();
+	outcr(); outsc("Break"); outcr();
+}
+
 /* 
  *	the loop routine for interactive input 
  */
@@ -9492,7 +9517,8 @@ static void loop() {
 		xrun();
 		st=SINT;
 	}
-	if (marked_to_exit) return;
+	breakrun();
+	if (exit_basic) return;
 
 /* always return to default io channels once interactive mode is reached */
 	iodefaults();
@@ -9500,7 +9526,8 @@ static void loop() {
 
 /* the prompt and the input request */
 	printmessage(MPROMPT);
-	(void) ins(ibuffer, BUFSIZE-2, true);
+	(void) ins(ibuffer, BUFSIZE-2);
+	if (marked_to_exit) { exit_basic = true; return; } /* Ctrl+C at the prompt */
         
 /* tokenize first token from the input buffer */
 	bi=ibuffer;
@@ -9523,7 +9550,7 @@ static void loop() {
 
 /* here, at last, all errors need to be catched and back to interactive input*/
 	if (er) reseterror();
-
+	breakrun();
 }
 
 /* if we are not on an Arduino, we need a main */
@@ -9538,7 +9565,7 @@ int main(void){
   
 /* do what an Arduino would do, this loops for every interactive input */
 	setup();
-	while (!marked_to_exit) {
+	while (!exit_basic) {
 		loop();
 	}
 	#if TRACE_PRINTF
@@ -9621,5 +9648,6 @@ int _init(void) {
 #endif
 	linecachehere = 0;
 	marked_to_exit = false;
+	exit_basic = false;
 	init_runtime();
 }

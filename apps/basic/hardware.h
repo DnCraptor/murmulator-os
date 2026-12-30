@@ -86,7 +86,7 @@
 
 /* in case of non blocking IO turn on background tasks */
 #ifdef POSIXNONBLOCKING
-#define BASICBGTASK
+#undef BASICBGTASK /* there are no background tasks: yieldfunction() and longyieldfunction() are empty */
 #endif
 
 /* frame buffer health check - currently only supported on Raspberry */ 

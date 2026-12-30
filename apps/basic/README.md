@@ -1,5 +1,17 @@
 # Stefan's BASIC adaptation for the Murmulator OS
 
+## Murmulator OS specifics
+
+- `basic` starts the interpreter, `basic file.bas` runs the program and returns to the shell; the output may be redirected: `basic file.bas > out.txt`, `basic file.bas | less`.
+- [Ctrl]+[C] stops the running program and returns to the prompt, the program is kept (`CONT` continues it). [Ctrl]+[C] at the prompt or `CALL 0` leaves the interpreter.
+- `GET A` does not wait for a key, it returns 0 if no key is pressed. At the end of a file `GET &16, A` returns -1.
+- `CATALOG`, `LOAD`, `SAVE` and `OPEN` use the current directory.
+- `eeprom.dat` is created in the current directory only if the program changes the EEPROM array.
+- Up to 64K of memory is used for the program and its variables, less if there is no such free block.
+- Graphics needs a graphics mode with 4 or 8 bits per pixel (see `gmode`).
+- `DREAD`, `AREAD`, `AWRITE`, `PINM`, `PULSE` and the clock are stubs, `PLAY` ignores the frequency.
+- [examples](examples) are not a part of the firmware, copy them to the SD-card: `00tutorial` - features of the language, `11stefans` - benchmarks, `14games` - "101 BASIC computer games".
+
 Original documents:
 
 # Stefan's BASIC

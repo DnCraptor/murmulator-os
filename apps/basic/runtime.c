@@ -95,15 +95,17 @@ inline static void rtcbegin() {}
  *  a filesystem based dummy
  */ 
 int8_t eeprom[EEPROMSIZE];
+bool eepromdirty = false; /* the content differs from the file */
 inline static void ebegin(){
   for (int i = 0; i < EEPROMSIZE; ++i) {
     eeprom[i] = -1;
   }
+  eepromdirty = false;
   FILE* efile = (FIL*)malloc(sizeof(FIL));
-  if (f_open(efile, "eeprom.dat", FA_READ) != FR_OK) {
+  if (!efile || f_open(efile, "eeprom.dat", FA_READ) != FR_OK) {
     goto e;
   }
-  uint32_t br;
+  UINT br;
   f_read(efile, eeprom, EEPROMSIZE, &br);
   f_close(efile);
 e:
@@ -111,19 +113,21 @@ e:
 }
 
 inline static void eflush(){
+  if (!eepromdirty) return; /* nothing is changed, do not create the file */
   FILE* efile = (FIL*)malloc(sizeof(FIL));
-  if (f_open(efile, "eeprom.dat", FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+  if (!efile || f_open(efile, "eeprom.dat", FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+    ioer = 1;
     goto e;
   }
-  uint32_t bw;
-  f_write(efile, eeprom, EEPROMSIZE, &bw);
-  f_close(efile);
+  UINT bw;
+  bool ok = f_write(efile, eeprom, EEPROMSIZE, &bw) == FR_OK && bw == EEPROMSIZE;
+  if (f_close(efile) == FR_OK && ok) eepromdirty = false; else ioer = 1;
 e:
   free(efile);
 }
 
 inline static uint16_t elength() { return EEPROMSIZE; }
-inline static void eupdate(uint16_t a, int8_t c) { if (a>=0 && a<EEPROMSIZE) eeprom[a]=c; }
+inline static void eupdate(uint16_t a, int8_t c) { if (a<EEPROMSIZE && eeprom[a]!=c) { eeprom[a]=c; eepromdirty=true; } }
 inline static int8_t eread(uint16_t a) { if (a>=0 && a<EEPROMSIZE) return eeprom[a]; else return -1;  }
 
 /* 
@@ -271,7 +275,7 @@ static signed char inch() {
  * normally only used for interrupting a program,
  * for many streams this is just mapped to avail
  */
-static char checkch(){
+inline static char checkch(){
   if ( id == ONULL ) return buffercheckch();
   if ( id == ISERIAL ) return serialcheckch();
 #ifdef FILESYSTEMDRIVER
@@ -379,18 +383,24 @@ static uint16_t inb(char *b, int16_t nb) {
 }
 
 /*
- * reading from the console with inch, local echo is handled by the terminal
+ * reading a line with inch
  */
-static uint16_t consins(char *b, uint16_t nb, bool show_it) {
+static uint16_t consins(char *b, uint16_t nb) {
   char c;
   uint16_t z = 1;
   while(z < nb) {
     c = inch();
-    if (show_it) {
+    if (id == ISERIAL) { /* keyboard: there is no terminal, echo and backspace are done here */
       if (c == CHAR_CODE_BS) {
-        b[z--] = 0x00;
-        gbackspace();
+        if (z > 1) {
+          --z;
+          gbackspace();
+        }
         continue;
+      }
+      if (cheof(c)) { /* Ctrl+C */
+        marked_to_exit = true;
+        break;
       }
       putc(c);
     }
@@ -426,9 +436,9 @@ printf("[%d] %s\n", b[0], b + 1);
  *  all other streams are read using consins() for character by character
  *  input until a terminal character is reached
  */
-static uint16_t ins(char *b, uint16_t nb, bool show_it) {
+static uint16_t ins(char *b, uint16_t nb) {
   if ( id == ONULL ) return bufferins(b, nb);
-  if ( id == ISERIAL ) return serialins(b, nb, show_it);
+  if ( id == ISERIAL ) return serialins(b, nb);
 #if defined(HASKEYBOARD) || defined(HASKEYPAD)
   case IKEYBOARD:
     return kbdins(b, nb);
@@ -450,7 +460,7 @@ static uint16_t ins(char *b, uint16_t nb, bool show_it) {
     return mqttins(b, nb);  
 #endif
 #ifdef FILESYSTEMDRIVER
-  if ( id == IFILE ) return consins(b, nb, show_it);
+  if ( id == IFILE ) return consins(b, nb);
 #endif
   b[0] = 0;
   b[1] = 0;
@@ -589,7 +599,12 @@ inline static long freememorysize() {
 #ifdef MSDOS
   return 48000;
 #else
-  return 65536;
+/* what is free really, the rest is for files, directories and other tasks */
+  HeapStats_t s;
+  vPortGetHeapStats(&s);
+  long m = s.xSizeOfLargestFreeBlockInBytes;
+  m = m > 24576 ? m - 8192 : m / 2;
+  return m > 65536 ? 65536 : m;
 #endif  
 }
 
@@ -600,9 +615,12 @@ inline static long freeRam() {
 /* 
  * the sleep and restart functions
  */
+/* marked_to_exit stops the running program, it is set by Ctrl+C too, exit_basic leaves the interpreter */
 volatile bool marked_to_exit;
+bool exit_basic = false;
 
 inline static void restartsystem() {
+  exit_basic = true;
   marked_to_exit = true;
   //exit(0);
 }
@@ -669,8 +687,8 @@ inline static void vgacolor(uint8_t c) {
   _vgacolor = c;
 }
 static void _plot(int x, int y, uint32_t w, uint32_t h, uint8_t bit, uint8_t* b) {
-  if (x < 0 || x > w) return;
-  if (y < 0 || y > h) return;
+  if (x < 0 || x >= w) return;
+  if (y < 0 || y >= h) return;
   uint8_t color = _vgacolor;
   #ifdef BUFFER_4_BIT
     if (bit == 4) {
@@ -706,39 +724,18 @@ inline static void line(int x0, int y0, int x1, int y1) {
   uint32_t h = _gd->screen_height();
   uint8_t bit = _gd->screen_bitness();
   uint8_t* b = _gd->buffer();
-  if (x0 > x1) {
-    int t = x0;
-    x0 = x1;
-    x1 = t;
-  }
-  if (y1 == y0) {
-    for (int xi = x0; xi <= x1; ++xi) {
-      _plot(xi, y0, w, h, bit, b);
-    }
-  }
-  if (y0 > y1) {
-    int t = y0;
-    y0 = y1;
-    y1 = t;
-  }
-  if (x1 == x0) {
-    for (int yi = y0; yi <= y1; ++yi) {
-      _plot(x0, yi, w, h, bit, b);
-    }
-  }
-  int dx = x1 - x0;
-  int dy = y1 - y0;
-  if (dx > dy) {
-    double dydx = dy / (dx * 1.0);
-    for (int xi = x0; xi <= x1; ++xi) {
-      int yi = y0 + dydx * (xi - x0);
-      _plot(xi, yi, w, h, bit, b);
-    }
-  }
-  double dxdy = dx / (dy * 1.0);
-  for (int yi = y0; yi <= y1; ++yi) {
-    int xi = x0 + dxdy * (yi - y0);
-    _plot(xi, yi, w, h, bit, b);
+/* Bresenham's algorithm */
+  int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+  int dy = y1 > y0 ? y0 - y1 : y1 - y0; /* it is negative */
+  int sx = x0 < x1 ? 1 : -1;
+  int sy = y0 < y1 ? 1 : -1;
+  int err = dx + dy;
+  while (!marked_to_exit) {
+    _plot(x0, y0, w, h, bit, b);
+    if (x0 == x1 && y0 == y1) break;
+    int e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
   }
 }
 
@@ -1217,7 +1214,7 @@ inline static uint8_t getbreakpin() { return 1; } /* we return 1 because the bre
 #if !defined(POSIXWIRING)
 
 inline static unsigned long millis() { 
-  return time_us_32() / 1000;
+  return time_us_64() / 1000; /* time_us_32() starts from 0 every 71 minutes */
   /*
   struct timeb thetime;
   ftime(&thetime);
@@ -1281,7 +1278,10 @@ inline static void bdelay(uint32_t t) {
   unsigned long i;
   if (t > 0) {
     i = millis();
-    while (millis() < i + t) byield();
+    while (millis() - i < t && !marked_to_exit) {
+      byield();
+      vTaskDelay(1);
+    }
   }
 }
 
@@ -1341,10 +1341,8 @@ inline static uint8_t fsstat(uint8_t c) { return 1; }
  * only one file can be open for write and read at the same time
  */
 inline static void filewrite(char c) { 
-  if (ofile) 
-    fputc(c, ofile); 
-  else 
-    ioer=1;
+  UINT bw;
+  if (!ofile || f_write(ofile, &c, 1, &bw) != FR_OK || bw != 1) ioer=1; /* no file, an error or the disk is full */
 }
 
 inline static char fileread(){
@@ -1358,7 +1356,7 @@ inline static char fileread(){
 static uint8_t ifileopen(const char* filename) {
   if (ifile) ifileclose();
   ifile = (FIL*)malloc(sizeof(FIL));
-  if (f_open(ifile, filename, FA_READ) == FR_OK) return 1;
+  if (ifile && f_open(ifile, filename, FA_READ) == FR_OK) return 1;
   free(ifile);
   ifile = 0;
   return 0;
@@ -1373,9 +1371,9 @@ static void ifileclose(){
 }
 
 static uint8_t ofileopen(const char* filename, const char* m) {
-  if (ofile) ofileclose;
+  ofileclose();
   ofile = (FIL*)malloc(sizeof(FIL));
-  if (f_open(ofile, filename, m[0] == 'w' ? (FA_WRITE | FA_CREATE_ALWAYS) : FA_OPEN_APPEND) == FR_OK) return 1;
+  if (ofile && f_open(ofile, filename, m[0] == 'w' ? (FA_WRITE | FA_CREATE_ALWAYS) : FA_OPEN_APPEND) == FR_OK) return 1;
   free(ofile);
   ofile = 0;
   return 0;
@@ -1383,13 +1381,13 @@ static uint8_t ofileopen(const char* filename, const char* m) {
 
 void ofileclose(){ 
   if (ofile) {
-    f_close(ofile);
+    if (f_close(ofile) != FR_OK) ioer=1;
     free(ofile);
     ofile = 0;
   }
 }
 
-inline static int fileavailable() { return !feof(ifile); }
+inline static int fileavailable() { return ifile && !f_error(ifile) && !feof(ifile); }
 
 /*
  * directory handling for the catalog function
@@ -1412,8 +1410,7 @@ inline static void rootopen() {
 #ifndef MSDOS
   rootclose();
   rootfileclose();
-  root = opendir ("/");
-  file = (FILINFO*)malloc(sizeof(FILINFO));
+  root = opendir("."); /* the current directory, as LOAD and SAVE do */
 #else 
   (void) findfirst("*.*", bffblk, 0);
 #endif
@@ -1421,6 +1418,9 @@ inline static void rootopen() {
 
 inline static uint8_t rootnextfile() {
 #ifndef MSDOS
+  if (!root) return 0;
+  if (!file) file = (FILINFO*)malloc(sizeof(FILINFO)); /* rootfileclose() frees it */
+  if (!file) return 0;
   file = readdir(root, file); // wrapper, will free(file) if no more files
   return (file != 0);
 #else 
@@ -1430,7 +1430,7 @@ inline static uint8_t rootnextfile() {
 
 inline static uint8_t rootisfile() {
 #if !defined(MSDOS) && !defined(MINGW)
-  return file ? (file->fattrib != AM_DIR) : 0;
+  return file ? !(file->fattrib & AM_DIR) : 0;
 #else
   return 1;
 #endif
@@ -1461,9 +1461,7 @@ inline static void rootfileclose() {
 inline static void rootclose(){
 #ifndef MSDOS
   if (root) {
-printf("2\n");
     closedir(root);
-printf("3\n");
     root = 0;
   }
   rootfileclose();
@@ -1617,10 +1615,18 @@ void serialflush() { }
 #else 
 /* the blocking code only uses puchar and getchar */
 inline static void serialbegin(){}
-inline static char serialread() { return getchar(); }
-inline static char serialcheckch(){ return 1; }
-inline static uint16_t serialavailable() { return 1; }
-inline static void serialflush() {}
+char keyahead = 0; /* the key that is found by serialcheckch(), but is not read yet */
+static char serialcheckch(){
+  if (!keyahead) keyahead = getch_now();
+  return keyahead;
+}
+static char serialread() {
+  char c = keyahead;
+  keyahead = 0;
+  return c ? c : getchar();
+}
+inline static uint16_t serialavailable() { return serialcheckch() != 0; }
+inline static void serialflush() { keyahead = 0; getch_now(); }
 #endif
 
 inline static uint8_t serialstat(uint8_t c) {
@@ -1796,7 +1802,7 @@ e:
 #endif
 
 
-static uint16_t serialins(char* b, uint16_t nb, bool show_it) { return consins(b, nb, show_it); }
+static uint16_t serialins(char* b, uint16_t nb) { return consins(b, nb); }
 
 static void serialwrite(char c) { 
 
