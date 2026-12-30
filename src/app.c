@@ -789,7 +789,7 @@ e:
         cleanup_bootb_ctx(ctx);
         goutf("Failed to load '%s'\n", ctx->orig_cmd);
         ctx->ret_code = -1;
-        vTaskDelay(3000); // the screen may be redrawn by COMSPEC
+        if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) vTaskDelay(3000); // the screen may be redrawn by COMSPEC
         return false;
     }
     #if DEBUG_APP_LOAD
@@ -797,6 +797,32 @@ e:
     #endif
     ctx->stage = LOAD;
     return !ctx->next || load_app(ctx->next);
+}
+
+// Video driver: an application, `main` of it installs the driver and returns 0, and it stays in RAM till reboot.
+// It is executed before start of the scheduler, so there are no tasks and context there
+bool load_driver(const char* pathname) {
+    cmd_ctx_t* ctx = (cmd_ctx_t*)pvPortCalloc(1, sizeof(cmd_ctx_t));
+    if (!ctx) return false;
+    ctx->orig_cmd = copy_str(pathname);
+    if (load_app(ctx)) {
+        bootb_ptr_t* fns = ctx->pboot_ctx->bootb;
+        const int rav = fns[0] ? fns[0]() : MIN_API_VERSION;
+        if (rav > M_API_VERSION || rav < DRV_API_VERSION) {
+            goutf("'%s' uses M-API v.%d, provided: %d\n", pathname, rav, M_API_VERSION);
+        } else {
+            if (fns[1]) fns[1]();
+            const graphics_driver_t* prev = get_graphics_driver();
+            if (fns[2]() == 0 && get_graphics_driver() != prev && graphics_set_mode(graphics_get_default_mode())) {
+                return true;
+            }
+            graphics_install_driver(0, 0, 0);
+            graphics_set_mode(graphics_get_default_mode());
+            goutf("'%s' is not started\n", pathname);
+        }
+    }
+    remove_ctx(ctx);
+    return false;
 }
 
 volatile bootb_ptr_t bootb_sync_signal = NULL;

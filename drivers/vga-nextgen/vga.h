@@ -18,24 +18,3 @@ void set_vga_dma_handler_impl(dma_handler_impl_fn impl);
 void set_vga_clkdiv(uint32_t pixel_clock, uint32_t line_size);
 void vga_reclock(void);
 void vga_dma_channel_set_read_addr(const volatile void* addr);
-
-// Default Driver
-int vga_get_default_mode(void);
-void vga_driver_init(void);
-void vga_cleanup(void);
-uint32_t get_vga_screen_width(void);
-uint32_t get_vga_screen_height(void);
-uint32_t get_vga_console_width(void);
-uint32_t get_vga_console_height(void);
-uint8_t* get_vga_buffer(void);
-void set_vga_buffer(uint8_t* buffer);
-void vga_clr_scr(const uint8_t color);
-uint8_t get_vga_buffer_bitness(void);
-void vga_set_bgcolor(const uint32_t color888);
-size_t vga_buffer_size();
-int vga_get_mode(void);
-bool vga_set_mode(int mode);
-void vga_lock_buffer(bool);
-bool vga_is_text_mode();
-bool vga_is_mode_text(int mode);
-void vga_set_cursor_color(uint8_t color);

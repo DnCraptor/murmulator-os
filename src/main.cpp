@@ -42,8 +42,9 @@ static FATFS fs;
 extern "C" FATFS* get_mount_fs() { // only one FS is supported for now
     return &fs;
 }
-semaphore vga_start_semaphore;
 static int drv = DEFAULT_VIDEO_DRIVER;
+static bool drv_selected = false; // by a key, DRIVER from config.sys is not used in this case
+static bool drv_builtin_only = false; // [F8]: do not load a driver from the SD card
 extern "C" int get_video_driver(void) {
     return drv;
 }
@@ -51,10 +52,9 @@ extern "C" volatile bool reboot_is_requested;
 
 void __time_critical_func(render_core)() {
     multicore_lockout_victim_init();
-    graphics_init(drv);
-    // graphics_driver_t* gd = get_graphics_driver();
-    // install_graphics_driver(gd);
-    sem_acquire_blocking(&vga_start_semaphore);
+    // the interrupt of the video output is processed there, handler and channels are managed by the drivers on core#0
+    irq_set_priority(DMA_IRQ_0, 0);
+    irq_set_enabled(DMA_IRQ_0, true);
     while(!reboot_is_requested) {
         pcm_call();
         tight_loop_contents();
@@ -151,11 +151,36 @@ static char* open_config(UINT* pbr) {
     return buff;
 }
 
+static void start_screen(void) {
+    show_logo(true);
+    graphics_set_con_pos(0, 1);
+}
+
+// The built-in driver has only one text mode, other modes are provided by the driver from the SD card.
+// The built-in one stays in case of any error
+static void load_video_driver(const char* name) {
+    if (drv_builtin_only) return;
+    const bool by_output = !name || drv_selected;
+    if (by_output) {
+        name = drv == HDMI_DRV ? "/mos/hdmi.drv" : drv == RGB_DRV ? "/mos/rgb.drv" : "/mos/vga.drv";
+    }
+    FILINFO fno;
+    const bool found = f_stat(name, &fno) == FR_OK;
+    if (found && load_driver(name)) {
+        start_screen();
+        return;
+    }
+    goutf("%s: the built-in video driver is used\n", found ? "Error" : name);
+    if (found || !by_output) sleep_ms(3000); // the screen may be redrawn by COMSPEC
+}
+
 static void load_config_sys() {
     cmd_ctx_t* ctx = set_default_vars();
-    bool b_swap = false;
     bool b_base = false;
     bool b_temp = false;
+    const char* swap = "/tmp/pagefile.sys";
+    const char* gmode = 0;
+    const char* driver = 0;
     const char* cd = MOS; // to be set at the end, all of directories in the config.sys are counted from the root
     UINT br;
     char* buff = open_config(&br);
@@ -178,13 +203,13 @@ static void load_config_sys() {
                 f_mkdir(v);
                 continue;
             } else if (strcmp(t, SWAP) == 0) {
-                init_vram(v);
-                b_swap = true;
+                swap = v;
                 continue;
             } else if (strcmp(t, "GMODE") == 0) { // TODO: FONT
-                graphics_set_mode(atoi(v));
+                gmode = v;
                 continue;
-            } else if (strcmp(t, "DRIVER") == 0) { // TODO:
+            } else if (strcmp(t, "DRIVER") == 0) {
+                driver = v;
                 continue;
             } else if (strcmp(t, "CPU") == 0) {
                 int cpu = atoi(v);
@@ -197,10 +222,12 @@ static void load_config_sys() {
         }
     }
     set_ctx_var(ctx, CD, cd);
-    if (buff) vPortFree(buff);
     if (!b_temp) f_mkdir(ctmp);
     if (!b_base) f_mkdir(MOS);
-    if (!b_swap) init_vram("/tmp/pagefile.sys");
+    load_video_driver(driver);
+    if (gmode) graphics_set_mode(atoi(gmode));
+    init_vram((char*)swap);
+    if (buff) vPortFree(buff);
     overclocking_apply();
 }
 
@@ -226,11 +253,10 @@ extern "C" void show_logo(bool with_top) {
 }
 
 static void startup_vga(void) {
-    sem_init(&vga_start_semaphore, 0, 1);
+    graphics_init(drv);
+    graphics_set_mode(graphics_get_default_mode());
     multicore_launch_core1(render_core);
-    sem_release(&vga_start_semaphore);
     sleep_ms(300);
-    clrScr(0);
 }
 
 static void info(bool with_sd) {
@@ -291,66 +317,14 @@ void caseF12(void) {
             while(1);
 }
 
-void selectDRV1(void) {
-            switch(DEFAULT_VIDEO_DRIVER) {
-                case VGA_DRV:
-                    #ifdef HDMI
-                        drv = HDMI_DRV;
-                    #else
-                    #ifdef TV
-                        drv = RGB_DRV;
-                    #endif
-                    #endif
-                    break;
-                #ifdef HDMI
-                case HDMI_DRV:
-                    drv = VGA_DRV;
-                    break;
-                #endif
-                #ifdef TV
-                case RGB_DRV:
-                    drv = VGA_DRV;
-                    break;
-                #endif
-                #ifdef SOFTTV
-                case SOFTTV_DRV:
-                    drv = VGA_DRV;
-                    break;
-                #endif
-            }
+static void selectDRV1(void) {
+    drv = DEFAULT_VIDEO_DRIVER == VGA_DRV ? HDMI_DRV : VGA_DRV;
+    drv_selected = true;
 }
 
-void selectDRV2(void) {
-            switch(DEFAULT_VIDEO_DRIVER) {
-                case VGA_DRV:
-                    #ifdef HDMI
-                        drv = HDMI_DRV;
-                    #else
-                        #ifdef TV
-                            drv = RGB_DRV;
-                        #endif
-                    #endif
-                    break;
-                #ifdef HDMI
-                case HDMI_DRV:
-                    drv = VGA_DRV;
-                    break;
-                #endif
-                #ifdef TV
-                case RGB_DRV:
-                    #ifdef HDMI
-                        drv = HDMI_DRV;
-                    #else
-                        drv = VGA_DRV;
-                    #endif
-                    break;
-                #endif
-                #ifdef SOFTTV
-                case SOFTTV_DRV:
-                    drv = HDMI_DRV;
-                    break;
-                #endif
-            }
+static void selectDRV2(void) {
+    drv = DEFAULT_VIDEO_DRIVER == HDMI_DRV ? VGA_DRV : HDMI_DRV;
+    drv_selected = true;
 }
 
 // the user is not able to select the driver, when the firmware asks to flash another one
@@ -359,15 +333,8 @@ static void restore_saved_driver(void) {
     const int saved = (int)launcher_saved_video_driver();
     switch(saved) {
         case VGA_DRV:
-        #ifdef HDMI
         case HDMI_DRV:
-        #endif
-        #ifdef TV
         case RGB_DRV:
-        #endif
-        #ifdef SOFTTV
-        case SOFTTV_DRV:
-        #endif
             drv = saved;
             break;
     }
@@ -399,6 +366,9 @@ static kbd_state_t* process_input_on_boot() {
             }
         } else if (sc == 0x47 /*HOME*/ && FR_OK == f_mount(&fs, SD, 1)) {
             usb_on_boot();
+        }
+        if (sc == 0x42 /*F8*/) {
+            drv_builtin_only = true; // an output may be selected too
         }
 #ifndef HDMI_ONLY
         // DPAD A/TAB start with HDMI, if default is VGA, and vice versa
@@ -469,7 +439,6 @@ static void init(bool flash_request) {
         if (!flash_request) check_firmware();
     } else {
         startup_vga();
-        graphics_set_mode(graphics_get_default_mode());
         graphics_set_con_pos(0, 1);
         show_logo(true);
         init_psram();
@@ -487,17 +456,15 @@ static void init(bool flash_request) {
     }
 
     startup_vga();
-    graphics_set_mode(graphics_get_default_mode());
     if (flash_request) {
         show_logo(true);
         graphics_set_con_pos(0, 1);
         return;
     }
    
+    start_screen();
     load_config_sys();
     init_psram();
-    show_logo(true);
-    graphics_set_con_pos(0, 1);
     init_sound();
     gpio_put(PICO_DEFAULT_LED_PIN, false);
 }

@@ -150,7 +150,7 @@ cmd_ctx_t* get_cmd_startup_ctx() {
 }
 cmd_ctx_t* get_cmd_ctx() {
     const TaskHandle_t th = xTaskGetCurrentTaskHandle();
-    return (cmd_ctx_t*) pvTaskGetThreadLocalStoragePointer(th, 0);
+    return th ? (cmd_ctx_t*) pvTaskGetThreadLocalStoragePointer(th, 0) : 0; // 0 - before start of the scheduler
 }
 FIL* get_stdout() {
     cmd_ctx_t* pctx = get_cmd_ctx();

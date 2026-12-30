@@ -1,3 +1,4 @@
+#pragma once
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -8,27 +9,16 @@ extern "C" {
 #include "ff.h"
 #include "app.h"
 
-#ifdef TFT
-#include "st7789.h"
-#endif
-#ifdef HDMI
-#include "hdmi.h"
-#define HDMI_DRV 1
-#endif
-#ifdef VGA
 #include "vga.h"
+
+// video outputs, the names are used by pico-launcher too
+#define NO_DRV 0 // a driver manages hardware itself
+#define HDMI_DRV 1
 #define VGA_DRV 2
-#endif
-#ifdef TV
-#include "tv.h"
 #define RGB_DRV 3
-#endif
-#ifdef SOFTTV
-#include "tv-software.h"
-#define SOFTTV_DRV 4
-#endif
 
 int graphics_get_default_mode(void);
+/// starts the built-in driver for the specified video output
 void graphics_init(int drv_type);
 /// to be called after a change of the CPU freq.
 void graphics_reclock(void);
@@ -58,7 +48,6 @@ bool is_buffer_text();
 int graphics_con_x(void);
 int graphics_con_y(void);
 void graphics_lock_buffer(bool);
-void set_graphics_clkdiv(uint32_t pixel_clock, uint32_t line_size);
 
 typedef void (*vv_fn)(void);
 typedef void (*vb_fn)(bool);
@@ -76,7 +65,6 @@ typedef void (*vu8u8_fn)(uint8_t, uint8_t);
 typedef bool (*bpu8u8u8_fn)(uint8_t*, uint8_t, uint8_t);
 typedef bool (*bu8u8_fn)(uint8_t, uint8_t);
 typedef void (*vcu32_fn)(const uint32_t);
-typedef void (*set_dma_handler_impl_fn)(dma_handler_impl_fn impl);
 
 typedef struct graphics_driver {
     cmd_ctx_t* ctx;
@@ -114,6 +102,37 @@ typedef struct graphics_driver {
     bpu8u8u8_fn set_ext_font;
     pu8v_fn get_font_table;
 } graphics_driver_t;
+
+// State of the console, it is shared by all of drivers. The functions of the built-in driver work with it only,
+// so a loadable driver may take them from the table of the built-in one (see get_graphics_driver)
+typedef struct graphics_state {
+    int x, y; // cursor
+    uint8_t* font_table;
+    uint8_t* buffer;
+    uint32_t width, height; // of the buffer, in characters for text modes
+    int mode;
+    uint8_t bitness; // 16 - for text modes
+    uint8_t font_width;
+    uint8_t font_height;
+    uint8_t color;
+    uint8_t bgcolor;
+    uint8_t cursor_color;
+    bool lock_buffer; // the buffer belongs to an application
+} graphics_state_t;
+graphics_state_t* get_graphics_state(void);
+
+// Renderer of a line (0 - 239) for HDMI and RGB: 320 pixels, a pixel is an index in the palette.
+// 200 - 215 - colors of the text mode, 255 (HDMI) or 200 (RGB) - background, other values are allowed up to 239.
+// It is called from an interrupt, so should be placed in RAM. false - there is nothing to show
+typedef bool (*video_renderer_fn)(uint8_t* out, uint32_t y);
+/// 0 - the built-in renderer of 53x30 text mode
+void set_video_renderer(video_renderer_fn fn);
+
+/// type - video output (hardware is started by M-OS) or NO_DRV, reclock - for NO_DRV only: to be called after a change
+/// of the CPU freq., may be 0. gd = 0 - return to the built-in driver. The previous driver is cleaned up.
+/// false - such an output is not supported by the board, the current driver is not changed
+bool graphics_install_driver(graphics_driver_t* gd, int type, vv_fn reclock);
+/// the same for VGA_DRV
 void install_graphics_driver(graphics_driver_t*);
 graphics_driver_t* get_graphics_driver();
 void clrScr(uint8_t color);

@@ -3,6 +3,10 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdarg.h>
+#include <pico/stdlib.h>
+#include "video.h"
+#include "font6x8.h"
+#include "fnt8x16.h"
 
 #ifndef logMsg
    
@@ -15,174 +19,30 @@ char vga_dbg_msg[1024] = { 0 };
 
 #endif
 
-void common_set_con_pos(int x, int y);
-int common_con_x(void);
-int common_con_y(void);
-void common_set_con_color(uint8_t color, uint8_t bgcolor);
-void common_print(char* buf);
-void common_backspace(void);
-void common_draw_text(const char* string, int x, int y, uint8_t color, uint8_t bgcolor);
-bool common_set_font(uint8_t width, uint8_t height);
-uint8_t common_get_font_width(void);
-uint8_t common_get_font_height(void);
-bool common_set_ext_font(uint8_t*, uint8_t width, uint8_t height);
-uint8_t* common_get_font_table(void);
-
-const static graphics_driver_t internal_vga_driver = {
-    0, //ctx
-    vga_driver_init,
-    vga_cleanup,
-    vga_set_mode, // set_mode
-    vga_is_text_mode, // is_text
-    get_vga_console_width,
-    get_vga_console_height,
-    get_vga_screen_width,
-    get_vga_screen_height,
-    get_vga_buffer,
-    set_vga_buffer,
-    vga_clr_scr,
-    common_draw_text,
-    get_vga_buffer_bitness,
-    get_vga_buffer_bitness,
-    0, // set_offsets
-    vga_set_bgcolor,
-    vga_buffer_size,
-    common_set_con_pos,
-    common_con_x,
-    common_con_y,
-    common_set_con_color,
-    common_print,
-    common_backspace,
-    vga_lock_buffer,
-    vga_get_mode,
-    vga_is_mode_text,
-    vga_set_cursor_color,
-    vga_get_default_mode,
-    common_set_font,
-    common_get_font_width,
-    common_get_font_height,
-    common_set_ext_font,
-    common_get_font_table
+static graphics_state_t __scratch_y("_driver_text") state = {
+    .font_table = font_8x16,
+    .bitness = 16,
+    .font_width = 8,
+    .font_height = 16,
+    .color = 7,
+    .cursor_color = 7
 };
+#define cur_x state.x
+#define cur_y state.y
+#define font_table state.font_table
+#define font_width state.font_width
+#define font_height state.font_height
+#define con_color state.color
+#define con_bgcolor state.bgcolor
 
-#ifdef HDMI
-const static graphics_driver_t internal_hdmi_driver = {
-    0, //ctx
-    hdmi_driver_init,
-    hdmi_cleanup,
-    hdmi_set_mode, // set_mode
-    hdmi_is_text_mode, // is_text
-    hdmi_console_width,
-    hdmi_console_height,
-    hdmi_screen_width,
-    hdmi_screen_height,
-    get_hdmi_buffer,
-    set_hdmi_buffer,
-    hdmi_clr_scr,
-    common_draw_text,
-    get_hdmi_buffer_bitness,
-    get_hdmi_buffer_bitness,
-    hdmi_set_offset, // set_offsets
-    hdmi_set_bgcolor,
-    hdmi_buffer_size,
-    common_set_con_pos,
-    common_con_x,
-    common_con_y,
-    common_set_con_color,
-    common_print,
-    common_backspace,
-    hdmi_lock_buffer,
-    hdmi_get_mode,
-    hdmi_is_mode_text,
-    hdmi_set_cursor_color,
-    hdmi_get_default_mode,
-    common_set_font,
-    common_get_font_width,
-    common_get_font_height,
-    common_set_ext_font,
-    common_get_font_table
-};
-#endif
+static graphics_driver_t* volatile graphics_driver = 0;
+static int builtin_type; // video output of the built-in driver
+static int video_type = NO_DRV; // the current one
+static vv_fn driver_reclock = 0;
 
-#ifdef TV
-const static graphics_driver_t internal_tv_driver = {
-    0, //ctx
-    tv_driver_init,
-    tv_cleanup,
-    tv_set_mode, // set_mode
-    tv_is_text_mode, // is_text
-    tv_console_width,
-    tv_console_height,
-    tv_console_width,
-    tv_console_height,
-    get_tv_buffer,
-    set_tv_buffer,
-    tv_clr_scr,
-    common_draw_text,
-    get_tv_buffer_bitness,
-    get_tv_buffer_bitness,
-    tv_set_offset, // set_offsets
-    tv_set_bgcolor,
-    tv_buffer_size,
-    common_set_con_pos,
-    common_con_x,
-    common_con_y,
-    common_set_con_color,
-    common_print,
-    common_backspace,
-    tv_lock_buffer,
-    tv_get_mode,
-    tv_is_mode_text,
-    tv_set_cursor_color,
-    tv_get_default_mode,
-    common_set_font,
-    common_get_font_width,
-    common_get_font_height,
-    common_set_ext_font,
-    common_get_font_table
-};
-#endif
-
-#ifdef SOFTTV
-const static graphics_driver_t internal_stv_driver = {
-    0, //ctx
-    stv_driver_init,
-    0, // stv_cleanup,
-    stv_set_mode, // set_mode
-    stv_is_text_mode, // is_text
-    stv_console_width,
-    stv_console_height,
-    stv_console_width,
-    stv_console_height,
-    get_stv_buffer,
-    set_stv_buffer,
-    stv_clr_scr,
-    common_draw_text,
-    get_stv_buffer_bitness,
-    get_stv_buffer_bitness,
-    stv_set_offset, // set_offsets
-    stv_set_bgcolor,
-    stv_buffer_size,
-    common_set_con_pos,
-    common_con_x,
-    common_con_y,
-    common_set_con_color,
-    common_print,
-    common_backspace,
-    stv_lock_buffer,
-    stv_get_mode,
-    stv_is_mode_text,
-    stv_set_cursor_color,
-    stv_get_default_mode,
-    common_set_font,
-    common_get_font_width,
-    common_get_font_height,
-    common_set_ext_font,
-    common_get_font_table
-};
-#endif
-
-static volatile graphics_driver_t* __scratch_y("_driver_bss") graphics_driver = 0;
+graphics_state_t* get_graphics_state(void) {
+    return &state;
+}
 
 int graphics_get_default_mode(void) {
     if (graphics_driver != 0  && graphics_driver->get_default_mode) {
@@ -222,57 +82,6 @@ bool graphics_set_ext_font(uint8_t* t, uint8_t w, uint8_t h) {
     return false;
 }
 
-
-void graphics_init(int drv_type) {
-    if (graphics_driver == 0) {
-        switch(drv_type) {
-#ifdef HDMI
-            case HDMI_DRV:
-                graphics_driver = &internal_hdmi_driver;
-                break;
-#endif
-#ifdef TV
-            case RGB_DRV:
-                graphics_driver = &internal_tv_driver;
-                break;
-#endif
-#ifdef SOFTTV
-            case SOFTTV_DRV:
-                graphics_driver = &internal_stv_driver;
-                break;
-#endif
-            default:
-                graphics_driver = &internal_vga_driver;
-                break;
-        }
-    }
-    DBG_PRINT("graphics_init %ph\n", graphics_driver);
-    if(graphics_driver && graphics_driver->init) {
-        DBG_PRINT("graphics_init->init %ph\n", graphics_driver->init);
-        graphics_driver->init();
-    }
-    DBG_PRINT("graphics_init %ph exit\n", graphics_driver);
-    switch(drv_type) {
-#ifdef HDMI
-        case HDMI_DRV:
-            hdmi_init();
-            break;
-#endif
-#ifdef TV
-        case RGB_DRV:
-            tv_init();
-            break;
-#endif
-#ifdef SOFTTV
-        case SOFTTV_DRV:
-            stv_init();
-            break;
-#endif
-        default:
-            vga_init();
-            break;
-    }
-}
 
 void set_cursor_color(uint8_t color) {
     if(graphics_driver && graphics_driver->set_cursor_color) {
@@ -411,32 +220,6 @@ graphics_driver_t* get_graphics_driver() {
     return graphics_driver;
 }
 
-void install_graphics_driver(graphics_driver_t* gd) {
-    DBG_PRINT("install_graphics_driver %ph\n", gd);
-    if (graphics_driver) {
-        DBG_PRINT("install_graphics_driver: to cleanup %ph\n", graphics_driver);
-        cleanup_graphics();
-    }
-    graphics_driver = gd;
-    DBG_PRINT("install_graphics_driver to init %ph\n", gd);
-    graphics_init(VGA_DRV); // TODO: detect type and reject!!
-    DBG_PRINT("install_graphics_driver exit\n");
-}
-
-// A driver, installed by an application, is not touched
-void graphics_reclock(void) {
-    if (graphics_driver == &internal_vga_driver) vga_reclock();
-#ifdef HDMI
-    if (graphics_driver == &internal_hdmi_driver) hdmi_reclock();
-#endif
-#ifdef TV
-    if (graphics_driver == &internal_tv_driver) tv_reclock();
-#endif
-#ifdef SOFTTV
-    if (graphics_driver == &internal_stv_driver) stv_reclock();
-#endif
-}
-
 bool graphics_set_mode(int mode) {
     if(graphics_driver && graphics_driver->set_mode) {
         return graphics_driver->set_mode(mode);
@@ -538,23 +321,13 @@ void gbackspace() {
     }
 }
 
-// common
-#include "font6x8.h"
-#include "fnt8x16.h"
+// common part, it works with the state only
 
-volatile int __scratch_y("_driver_text") pos_x = 0;
-volatile int __scratch_y("_driver_text") pos_y = 0;
-volatile uint8_t __scratch_y("_driver_text") con_color = 7;
-volatile uint8_t __scratch_y("_driver_text") con_bgcolor = 0;
-volatile uint8_t __scratch_y("_driver_text") font_width = 8;
-volatile uint8_t __scratch_y("_driver_text") font_height = 16;
-volatile uint8_t* __scratch_y("_driver_text") font_table = font_8x16;
-
-uint8_t* common_get_font_table(void) {
+static uint8_t* common_get_font_table(void) {
     return font_table;
 }
 
-bool common_set_ext_font(uint8_t* table, uint8_t width, uint8_t height) {
+static bool common_set_ext_font(uint8_t* table, uint8_t width, uint8_t height) {
     if (font_height == 8  || font_height == 6) { // unsupported for now heights
         return false;
     }
@@ -564,7 +337,7 @@ bool common_set_ext_font(uint8_t* table, uint8_t width, uint8_t height) {
     return true;
 }
 
-bool common_set_font(uint8_t width, uint8_t height) {
+static bool common_set_font(uint8_t width, uint8_t height) {
     if (width == 8 && height == 16) {
         font_width = width;
         font_height = height;
@@ -579,44 +352,42 @@ bool common_set_font(uint8_t width, uint8_t height) {
     }
     return false;
 }
-uint8_t common_get_font_width(void) {
+static uint8_t common_get_font_width(void) {
     return font_width;
 }
-uint8_t common_get_font_height(void) {
+static uint8_t common_get_font_height(void) {
     return font_height;
 }
 
-void common_set_con_pos(int x, int y) {
-    pos_x = x;
-    pos_y = y;
+static void common_set_con_pos(int x, int y) {
+    cur_x = x;
+    cur_y = y;
 }
 
-int common_con_x(void) {
-    return pos_x;
+static int common_con_x(void) {
+    return cur_x;
 }
-int common_con_y(void) {
-    return pos_y;
+static int common_con_y(void) {
+    return cur_y;
 }
 
-void common_set_con_color(uint8_t color, uint8_t bgcolor) {
+static void common_set_con_color(uint8_t color, uint8_t bgcolor) {
     con_color = color;
     con_bgcolor = bgcolor;
 }
 
 static char* common_rollup(char* b, char* t_buf, uint32_t width, uint32_t height) {
-    if (pos_y >= height - 1) {
+    if (cur_y >= height - 1) {
         memmove(b, b + width * 2, width * (height - 2) * 2);
         t_buf = b + width * (height - 2) * 2;
         for(int i = 0; i < width; ++i) {
             *t_buf++ = ' ';
             *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
         }
-        pos_y = height - 2;
+        cur_y = height - 2;
     }
-    return b + width * 2 * pos_y + 2 * pos_x;
+    return b + width * 2 * cur_y + 2 * cur_x;
 }
-
-extern uint16_t txt_palette[16];
 
 static void common_print_char(uint8_t* graphics_buffer, uint32_t width, uint32_t height, uint32_t x, uint32_t y, uint8_t color, uint8_t bgcolor, uint16_t c) {
     uint8_t bit = get_screen_bitness();
@@ -764,15 +535,15 @@ static void graphics_rollup(uint8_t* graphics_buffer, uint32_t width) {
     uint32_t height = get_screen_height();
     uint8_t bit = get_screen_bitness();
     uint32_t h = height / font_height;
-    if (pos_y >= h - 1) {
+    if (cur_y >= h - 1) {
         uint32_t sz = (width * (height - 2 * font_height) * bit) >> 3;
         memmove(graphics_buffer, graphics_buffer + (width * bit * font_height >> 3), sz);
         memset(graphics_buffer + sz, 0, width * bit * font_height >> 3);
-        pos_y = h - 2;
+        cur_y = h - 2;
     }
 }
 
-void common_print(char* buf) {
+static void common_print(char* buf) {
     uint8_t* graphics_buffer = get_buffer();
     if (!graphics_buffer) {
         return;
@@ -784,40 +555,40 @@ void common_print(char* buf) {
         while (c = *buf++) {
             if (c == '\r') continue; // ignore DOS stile \r\n, only \n to start new line
             if (c == '\n') {
-                pos_x = 0;
-                pos_y++;
+                cur_x = 0;
+                cur_y++;
                 graphics_rollup(graphics_buffer, width);
                 continue;
             }
-            if (pos_x >= width / font_width) {
-                pos_x = 0;
-                pos_y++;
+            if (cur_x >= width / font_width) {
+                cur_x = 0;
+                cur_y++;
                 graphics_rollup(graphics_buffer, width);
-                common_print_char(graphics_buffer, width, height, pos_x, pos_y, con_color, con_bgcolor, c);
+                common_print_char(graphics_buffer, width, height, cur_x, cur_y, con_color, con_bgcolor, c);
             } else {
-                common_print_char(graphics_buffer, width, height, pos_x, pos_y, con_color, con_bgcolor, c);
+                common_print_char(graphics_buffer, width, height, cur_x, cur_y, con_color, con_bgcolor, c);
             }
-            pos_x++;
+            cur_x++;
         }
         return;
     }
-    uint8_t* t_buf = graphics_buffer + width * 2 * pos_y + 2 * pos_x;
+    uint8_t* t_buf = graphics_buffer + width * 2 * cur_y + 2 * cur_x;
     while (c = *buf++) {
         if (c == '\r') continue; // ignore DOS stile \r\n, only \n to start new line
         if (c == '\n') {
-            pos_x = 0;
-            pos_y++;
+            cur_x = 0;
+            cur_y++;
             t_buf = common_rollup(graphics_buffer, t_buf, width, height);
             continue;
         }
-        pos_x++;
-        if (pos_x >= width) {
-            pos_x = 0;
-            pos_y++;
+        cur_x++;
+        if (cur_x >= width) {
+            cur_x = 0;
+            cur_y++;
             t_buf = common_rollup(graphics_buffer, t_buf, width, height);
             *t_buf++ = c;
             *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
-            pos_x++;
+            cur_x++;
         } else {
             *t_buf++ = c;
             *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
@@ -825,40 +596,40 @@ void common_print(char* buf) {
     }
 }
 
-void common_backspace(void) {
+static void common_backspace(void) {
     char* graphics_buffer = get_buffer();
     if (!graphics_buffer) return;
     uint32_t width = get_screen_width();
     uint32_t height = get_screen_height();
     if (!is_buffer_text()) {
-     //   common_print_char(graphics_buffer, width, pos_x, pos_y, ' ');
-        pos_x--;
-        if (pos_x < 0) {
-            pos_x = width / font_width;
-            common_print_char(graphics_buffer, width, height, pos_x, pos_y, con_color, con_bgcolor, ' ');
-            --pos_y;
-            --pos_x;
-            if (pos_y < 0) {
-                pos_y = 0;
+     //   common_print_char(graphics_buffer, width, cur_x, cur_y, ' ');
+        cur_x--;
+        if (cur_x < 0) {
+            cur_x = width / font_width;
+            common_print_char(graphics_buffer, width, height, cur_x, cur_y, con_color, con_bgcolor, ' ');
+            --cur_y;
+            --cur_x;
+            if (cur_y < 0) {
+                cur_y = 0;
             }
         }
-        common_print_char(graphics_buffer, width, height, pos_x, pos_y, con_color, con_bgcolor, ' ');
+        common_print_char(graphics_buffer, width, height, cur_x, cur_y, con_color, con_bgcolor, ' ');
         return;
     }
-    pos_x--;
-    if (pos_x < 0) {
-        pos_x = width - 2;
-        pos_y--;
-        if (pos_y < 0) {
-            pos_y = 0;
+    cur_x--;
+    if (cur_x < 0) {
+        cur_x = width - 2;
+        cur_y--;
+        if (cur_y < 0) {
+            cur_y = 0;
         }
     }
-    char* t_buf = graphics_buffer + width * 2 * pos_y + 2 * pos_x;
+    char* t_buf = graphics_buffer + width * 2 * cur_y + 2 * cur_x;
     *t_buf++ = ' ';
     *t_buf++ = con_bgcolor << 4 | con_color & 0xF;
 }
 
-void common_draw_text(const char* string, int x, int y, uint8_t color, uint8_t bgcolor) {
+static void common_draw_text(const char* string, int x, int y, uint8_t color, uint8_t bgcolor) {
     char* graphics_buffer = get_buffer();
     if (!graphics_buffer) return;
     uint32_t width = get_screen_width();
@@ -879,10 +650,287 @@ void common_draw_text(const char* string, int x, int y, uint8_t color, uint8_t b
     }
 }
 
-// TODO: Сделать настраиваемо
-const uint8_t textmode_palette[16] = {
-    200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215
+static void common_lock_buffer(bool b) {
+    state.lock_buffer = b;
+}
+static void common_set_cursor_color(uint8_t color) {
+    state.cursor_color = color;
+}
+static uint8_t* common_buffer(void) {
+    return state.buffer;
+}
+static void common_set_buffer(uint8_t* buffer) {
+    state.buffer = buffer;
+}
+static uint8_t common_bitness(void) {
+    return state.bitness;
+}
+static int common_get_mode(void) {
+    return state.mode;
+}
+static bool common_is_text(void) {
+    return state.bitness == 16;
+}
+static uint32_t common_screen_width(void) {
+    return state.width;
+}
+static uint32_t common_screen_height(void) {
+    return state.height;
+}
+static uint32_t common_console_width(void) {
+    return common_is_text() ? state.width : state.width / font_width;
+}
+static uint32_t common_console_height(void) {
+    return common_is_text() ? state.height : state.height / font_height;
+}
+static uint32_t common_buffer_size(void) {
+    return state.lock_buffer || !state.buffer ? 0 : (state.width * state.height * state.bitness) >> 3;
+}
+static void common_cls(uint8_t color) {
+    if (state.buffer) {
+        memset(state.buffer, state.bitness == 8 ? 0 /* TODO: mapping fn */ : (color << 4) | (color & 0xF),
+            (state.width * state.height * state.bitness) >> 3);
+    }
+    cur_x = 0;
+    cur_y = 0;
+    con_color = 7;
+    con_bgcolor = color;
+}
+static void common_cleanup(void) {
+    uint8_t* buffer = state.buffer;
+    state.buffer = 0;
+    if (!state.lock_buffer) vPortFree(buffer);
+    state.lock_buffer = false;
+}
+
+// Built-in driver: one text mode for each of outputs, others are in the loadable drivers (see drvs)
+
+const uint32_t video_text_colors[16] = {
+    RGB888(0x00, 0x00, 0x00), // black
+    RGB888(0x00, 0x00, 0xC4), // blue
+    RGB888(0x00, 0xC4, 0x00), // green
+    RGB888(0x00, 0xC4, 0xC4), // cyan
+    RGB888(0xC4, 0x00, 0x00), // red
+    RGB888(0xC4, 0x00, 0xC4), // magenta
+    RGB888(0xC4, 0x7E, 0x00), // brown
+    RGB888(0xC4, 0xC4, 0xC4), // light gray
+    RGB888(0x4E, 0x4E, 0x4E), // dark gray
+    RGB888(0x4E, 0x4E, 0xDC), // light blue
+    RGB888(0x4E, 0xDC, 0x4E), // light green
+    RGB888(0x4E, 0xF3, 0xF3), // light cyan
+    RGB888(0xDC, 0x4E, 0x4E), // light red
+    RGB888(0xF3, 0x4E, 0xF3), // light magenta
+    RGB888(0xF3, 0xF3, 0x4E), // yellow
+    RGB888(0xFF, 0xFF, 0xFF)  // white
 };
+
+volatile video_renderer_fn __scratch_y("_driver_text") video_renderer = 0;
+uint8_t __scratch_y("_driver_text") video_bgcolor = 200;
+
+void set_video_renderer(video_renderer_fn fn) {
+    video_renderer = fn ? fn : video_text_renderer;
+}
+
+void __time_critical_func(video_fill)(uint8_t* p, uint8_t v, uint32_t n) {
+    for (; n && ((uint32_t)p & 3); --n) *p++ = v;
+    const uint32_t v32 = v * 0x01010101u;
+    for (; n >= 4; n -= 4, p += 4) *(volatile uint32_t*)p = v32; // volatile - to do not be replaced by memset
+    for (; n; --n) *(volatile uint8_t*)p++ = v;
+}
+
+// 53x30, characters are 6x8
+bool __scratch_y("video_text") video_text_renderer(uint8_t* out, uint32_t y) {
+    const uint8_t* text = state.buffer;
+    if (!text) return false;
+    text += (y >> 3) * (53 * 2);
+    const uint8_t* font = font_table + (y & 7);
+    *out++ = video_bgcolor;
+    uint8_t* p = out;
+    for (uint32_t x = 53; x--; ) {
+        uint32_t glyph = font[*text++ << 3];
+        const uint32_t color = *text++;
+        const uint32_t fg = 200 + (color & 0xF);
+        const uint32_t bg = 200 + (color >> 4);
+        for (uint32_t bit = 6; bit--; glyph >>= 1) {
+            *p++ = glyph & 1 ? fg : bg;
+        }
+    }
+    *p = video_bgcolor;
+    const uint32_t x = cur_x;
+    if (y == (cur_y << 3) + 7 && x < 53) {
+        video_fill(out + x * 6, 200 + (state.cursor_color & 0xF), 6);
+    }
+    return true;
+}
+
+void video_pio_set_x(int sm, uint32_t v) {
+    for (int i = 0; i < 8; ++i, v >>= 4) {
+        pio_sm_exec(PIO_VIDEO, sm, pio_encode_set(pio_x, v & 0xF));
+        pio_sm_exec(PIO_VIDEO, sm, pio_encode_in(pio_x, 4));
+    }
+    pio_sm_exec(PIO_VIDEO, sm, pio_encode_mov(pio_x, pio_isr));
+}
+
+void video_dma_setup(uint ch, uint chain_to, enum dma_channel_transfer_size size, bool inc, uint dreq,
+    volatile void* to, const volatile void* from, uint n
+) {
+    dma_channel_config c = dma_channel_get_default_config(ch);
+    channel_config_set_transfer_data_size(&c, size);
+    channel_config_set_chain_to(&c, chain_to);
+    channel_config_set_read_increment(&c, inc);
+    channel_config_set_write_increment(&c, false);
+    channel_config_set_dreq(&c, dreq);
+    dma_channel_configure(ch, &c, to, from, n, false);
+}
+
+void video_dma_stop(uint32_t mask, void (*irq_handler)(void)) {
+    hw_clear_bits(&dma_hw->inte0, mask);
+    busy_wait_us(1000); // the last call of the handler on core#1 may be still in progress
+    if (irq_handler) irq_remove_handler(VIDEO_DMA_IRQ, irq_handler);
+    for (uint ch = 0; ch < NUM_DMA_CHANNELS; ++ch) { // the channels start each other
+        if (mask & (1u << ch)) hw_clear_bits(&dma_hw->ch[ch].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    }
+    dma_hw->abort = mask;
+    while (dma_hw->abort & mask) tight_loop_contents();
+    dma_hw->ints0 = mask;
+    for (uint ch = 0; ch < NUM_DMA_CHANNELS; ++ch) {
+        if (mask & (1u << ch)) dma_channel_unclaim(ch);
+    }
+}
+
+// the same numbers of modes, as the loadable drivers have
+static int builtin_get_default_mode(void) {
+    return builtin_type == VGA_DRV ? 1 : 0;
+}
+static bool builtin_is_mode_text(int mode) {
+    return mode == builtin_get_default_mode();
+}
+
+static void builtin_cleanup(void) {
+    if (video_type == VGA_DRV) vga_text_stop();
+    common_cleanup();
+}
+
+static bool builtin_set_mode(int mode) {
+    if (!builtin_is_mode_text(mode)) return false;
+    if (state.buffer && state.mode == mode) return true;
+    const bool vga = builtin_type == VGA_DRV;
+    uint8_t* buffer = pvPortCalloc(vga ? 80 * 30 : 53 * 30, 2);
+    if (!buffer) return false;
+    state.mode = mode;
+    state.width = vga ? 80 : 53;
+    state.height = 30;
+    state.bitness = 16;
+    common_set_font(vga ? 8 : 6, vga ? 16 : 8);
+    cur_x = 0;
+    cur_y = 0;
+    state.buffer = buffer;
+    if (!vga) {
+        set_video_renderer(0);
+    } else if (!vga_text_start()) {
+        common_cleanup();
+        return false;
+    }
+    return true;
+}
+
+static void common_set_bgcolor(uint32_t color888) {
+    if (video_type == HDMI_DRV) hdmi_set_palette(video_bgcolor, color888);
+}
+
+const static graphics_driver_t builtin_driver = {
+    0, // ctx
+    0, // init
+    builtin_cleanup,
+    builtin_set_mode,
+    common_is_text,
+    common_console_width,
+    common_console_height,
+    common_screen_width,
+    common_screen_height,
+    common_buffer,
+    common_set_buffer,
+    common_cls,
+    common_draw_text,
+    common_bitness,
+    common_bitness,
+    0, // set_offsets
+    common_set_bgcolor,
+    common_buffer_size,
+    common_set_con_pos,
+    common_con_x,
+    common_con_y,
+    common_set_con_color,
+    common_print,
+    common_backspace,
+    common_lock_buffer,
+    common_get_mode,
+    builtin_is_mode_text,
+    common_set_cursor_color,
+    builtin_get_default_mode,
+    common_set_font,
+    common_get_font_width,
+    common_get_font_height,
+    common_set_ext_font,
+    common_get_font_table
+};
+
+static void video_stop(void) {
+    switch (video_type) {
+        case HDMI_DRV: hdmi_stop(); break;
+        case VGA_DRV: vga_stop(); break;
+        case RGB_DRV: tv_stop(); break;
+    }
+}
+
+static bool video_start(void) {
+    switch (video_type) {
+        case HDMI_DRV: return hdmi_start();
+        case VGA_DRV: vga_init(); break;
+        case RGB_DRV: return tv_start();
+    }
+    return true;
+}
+
+bool graphics_install_driver(graphics_driver_t* gd, int type, vv_fn reclock) {
+    if (!gd) {
+        gd = (graphics_driver_t*)&builtin_driver;
+        type = builtin_type;
+        reclock = 0;
+    }
+#ifdef HDMI_ONLY
+    if (type != HDMI_DRV && type != NO_DRV) return false;
+#endif
+    video_renderer = 0;
+    set_vga_dma_handler_impl(0);
+    busy_wait_us(1000); // the code of the previous driver may be still executed on core#1
+    if (type != video_type) video_stop();
+    cleanup_graphics();
+    graphics_driver = gd;
+    if (gd->init) gd->init();
+    driver_reclock = reclock;
+    if (type == video_type) return true;
+    video_type = type;
+    return video_start();
+}
+
+void install_graphics_driver(graphics_driver_t* gd) {
+    graphics_install_driver(gd, VGA_DRV, 0);
+}
+
+void graphics_init(int drv_type) {
+    builtin_type = drv_type;
+    graphics_install_driver(0, 0, 0);
+}
+
+void graphics_reclock(void) {
+    switch (video_type) {
+        case HDMI_DRV: hdmi_reclock(); break;
+        case VGA_DRV: vga_reclock(); break;
+        case RGB_DRV: tv_reclock(); break;
+        default: if (driver_reclock) driver_reclock();
+    }
+}
 
 void draw_label(color_schema_t* pcs, int left, int top, int width, char* txt, bool selected, bool highlighted) {
     char line[width + 2];

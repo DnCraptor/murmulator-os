@@ -1,4 +1,4 @@
-#include "vga.h"
+#include "video.h"
 #include <hardware/dma.h>
 #include <hardware/irq.h>
 #include <hardware/pio.h>
@@ -12,6 +12,7 @@
 #define VGA_DMA_IRQ (DMA_IRQ_0)
 
 static int _SM_VGA = -1;
+static uint offset;
 static int dma_chan_ctrl;
 static int dma_chan;
 
@@ -35,14 +36,15 @@ void set_vga_dma_handler_impl(dma_handler_impl_fn impl) {
 
 void __time_critical_func(dma_handler_VGA)() {
     dma_hw->ints0 = 1u << dma_chan_ctrl;
-    uint8_t* data = pdma_handler_VGA_impl();
-    dma_channel_set_read_addr(dma_chan_ctrl, data, false);
+    dma_handler_impl_fn impl = pdma_handler_VGA_impl;
+    if (impl) dma_channel_set_read_addr(dma_chan_ctrl, impl(), false); // otherwise the last line is repeated
 }
 
 static uint32_t vga_pixel_clock = 0;
 static uint32_t vga_line_size;
 
 void set_vga_clkdiv(uint32_t pixel_clock, uint32_t line_size) {
+    if (_SM_VGA < 0) return;
     vga_pixel_clock = pixel_clock;
     vga_line_size = line_size;
     double fdiv = clock_get_hz(clk_sys) / (pixel_clock * 1.0); // частота пиксельклока
@@ -60,7 +62,7 @@ void vga_init() {
     if (_SM_VGA != -1) return; // do not init it twice
     //инициализация PIO
     //загрузка программы в один из PIO
-    uint offset = pio_add_program(PIO_VGA, &pio_program_VGA);
+    offset = pio_add_program(PIO_VGA, &pio_program_VGA);
     _SM_VGA = pio_claim_unused_sm(PIO_VGA, true);
     uint sm = _SM_VGA;
     for (int i = 0; i < 8; i++) {
@@ -80,42 +82,26 @@ void vga_init() {
     dma_chan_ctrl = dma_claim_unused_channel(true);
     dma_chan = dma_claim_unused_channel(true);
     //основной ДМА канал для данных
-    dma_channel_config c0 = dma_channel_get_default_config(dma_chan);
-    channel_config_set_transfer_data_size(&c0, DMA_SIZE_32);
-    channel_config_set_read_increment(&c0, true);
-    channel_config_set_write_increment(&c0, false);
-    uint dreq = DREQ_PIO1_TX0 + sm;
-    if (PIO_VGA == pio0) dreq = DREQ_PIO0_TX0 + sm;
-    channel_config_set_dreq(&c0, dreq);
-    channel_config_set_chain_to(&c0, dma_chan_ctrl); // chain to other channel
-    dma_channel_configure(
-        dma_chan,
-        &c0,
-        &PIO_VGA->txf[sm], // Write address
-        &initial_lines_pattern[0], // read address
-        600 / 4, //
-        false // Don't start yet
-    );
+    video_dma_setup(dma_chan, dma_chan_ctrl, DMA_SIZE_32, true, pio_get_dreq(PIO_VGA, sm, true),
+        &PIO_VGA->txf[sm], &initial_lines_pattern[0], 600 / 4);
     //канал DMA для контроля основного канала
-    dma_channel_config c1 = dma_channel_get_default_config(dma_chan_ctrl);
-    channel_config_set_transfer_data_size(&c1, DMA_SIZE_32);
-    channel_config_set_read_increment(&c1, false);
-    channel_config_set_write_increment(&c1, false);
-    channel_config_set_chain_to(&c1, dma_chan); // chain to other channel
-    dma_channel_configure(
-        dma_chan_ctrl,
-        &c1,
-        &dma_hw->ch[dma_chan].read_addr, // Write address
-        &initial_lines_pattern[0], // read address
-        1, //
-        false // Don't start yet
-    );
+    video_dma_setup(dma_chan_ctrl, dma_chan, DMA_SIZE_32, false, DREQ_FORCE,
+        &dma_hw->ch[dma_chan].read_addr, &initial_lines_pattern[0], 1);
     irq_set_exclusive_handler(VGA_DMA_IRQ, dma_handler_VGA);
     dma_channel_set_irq0_enabled(dma_chan_ctrl, true);
-    irq_set_enabled(VGA_DMA_IRQ, true);
     dma_start_channel_mask((1u << dma_chan));
 };
 
+void vga_stop(void) {
+    video_dma_stop((1u << dma_chan_ctrl) | (1u << dma_chan), dma_handler_VGA);
+    pio_sm_set_enabled(PIO_VGA, _SM_VGA, false);
+    pio_remove_program(PIO_VGA, &pio_program_VGA, offset);
+    pio_sm_unclaim(PIO_VGA, _SM_VGA);
+    _SM_VGA = -1;
+    vga_pixel_clock = 0;
+}
+
 void vga_dma_channel_set_read_addr(const volatile void* addr) {
+    if (_SM_VGA < 0) return;
     dma_channel_set_read_addr(dma_chan, addr, false);
 }

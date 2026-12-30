@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.4.0<br/>
+Murmulator OS v.0.5.0<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -31,7 +31,8 @@ mode [#] - set video-mode, for now it is supported:<br/>
 <li>
  <ul>0 - 53x30, 1 - 80x30, 2 - 100x37, 3 - 128x48, 4 - 256x256x2-bit, 5 - 512x256x1-bit, 6 - 320x240x4-bit, 7 - 320x240x8-bit, 8 - 640x480x4-bit - for VGA</ul>
  <ul>0 - 53x30 and 1 - 80x30, 2 - 320x240x4-bit for HDMI</ul>
- <ul>0 - 53x30 for TV (RGB)</ul>
+ <ul>0 - 53x30, 1 - 320x240x8-bit for TV (RGB)</ul>
+ <ul>Only one mode is available without a driver from the SD-card (see "Video drivers"): 1 for VGA, 0 for HDMI and TV</ul>
 </li>
 less - show not more than one page of other command in pipe, like `ls | less`. Use Ctrl+C for exit.<br/>
 hex [file]/[@addr] - show file or RAM as hexidecimal dump. Use Ctrl+C to interrupt.<br/>
@@ -79,8 +80,14 @@ COMSPEC - a path to command interpretator<br/>
 PATH - list of directories to lookup for applications (after BASE and CD)<br/>
 Directories in the config.sys are counted from the root of SD-card.<br/>
 GMODE - set initial graphics mode<br/>
+DRIVER - file of the video driver, `/MOS/vga.drv`, `/MOS/hdmi.drv` or `/MOS/rgb.drv` is used by default (see "Video drivers")<br/>
 CPU - set initial CPU freq. in MHz (see `cpu`)<br/>
 TEMP - specify a folder with temporary files<br/>
+
+# Video drivers
+The firmware contains simple drivers for VGA, HDMI and TV (RGB) with one text mode for each of them. Since v.0.5.0 all of other modes are in the drivers on the SD-card: `vga.drv`, `hdmi.drv` and `rgb.drv` in /MOS folder. The file for the current output is loaded on start and replaces the built-in driver. If there is no such file or it is not able to start, the built-in driver stays.<br/>
+`DRIVER=/MOS/my.drv` in the config.sys selects another driver. It is ignored, when the output is selected by a key on start: a driver for this output is used.<br/>
+Press [F8] and hold on the Murmulator reset or power-on, to start with the built-in driver, for example in case there is no picture with the loaded one.<br/>
 
 # Boot-loader mode
 If uf2 application was started from M-OS, and such application is not designed for M-OS, it is possible to return to M-OS only via reboot:<br/>

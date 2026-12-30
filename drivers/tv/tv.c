@@ -1,21 +1,15 @@
-#include <string.h>
+// RGB (PAL timing) output with composite sync
+#include <hardware/clocks.h>
+#include <pico/time.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "video.h"
 
-#include "graphics.h"
-#include "pico/stdlib.h"
-#include "hardware/clocks.h"
-#include "hardware/dma.h"
-#include "hardware/pio.h"
-#include "font6x8.h"
+#ifndef TV_BASE_PIN
+#define TV_BASE_PIN (6)
+#endif
 
-#define SCREEN_WIDTH (320)
-#define SCREEN_HEIGHT (240)
-
-extern const uint8_t textmode_palette[16];
-
-//программы PIO
-
-//программа конвертации адреса для TV_OUT
-uint16_t pio_program_instructions_conv_TV[] = {
+static const uint16_t pio_program_instructions_conv_TV[] = {
     //	 .wrap_target
     0x80a0, //  0: pull   block
     0x40e8, //  1: in	 osr, 8
@@ -24,14 +18,14 @@ uint16_t pio_program_instructions_conv_TV[] = {
     //	 .wrap
 };
 
-const struct pio_program pio_program_conv_addr_TV = {
+static const struct pio_program pio_program_conv_addr_TV = {
     .instructions = pio_program_instructions_conv_TV,
     .length = 4,
     .origin = -1,
 };
 
 //программа видеовывода VGA
-static uint16_t pio_program_TV_instructions[] = {
+static const uint16_t pio_program_TV_instructions[] = {
     //	 .wrap_target
     0x6008, //  0: out	pins, 8
     //	 .wrap
@@ -43,773 +37,177 @@ static const struct pio_program program_pio_TV = {
     .origin = -1,
 };
 
-extern volatile int pos_x;
-extern volatile int pos_y;
-extern volatile uint8_t con_color;
-extern volatile uint8_t con_bgcolor;
-extern volatile uint8_t _cursor_color;
-extern volatile bool lock_buffer;
+// pixel clock is 7.4(6) MHz, each pixel is sent twice
+#define N_LINES 625
+#define LINE_SIZE 476 // 63.9 us
+#define SYNC_SIZE 34 // 4.7 us
+#define IMAGE_BEGIN 78 // 10.5 us
+#define IMAGE_SHIFT (IMAGE_BEGIN + 33)
 
-typedef struct {
-    int H_len;
-    int begin_img_shx;
-    int img_size_x;
-    int N_lines;
-    int sync_size;
-    uint8_t SYNC_TMPL;
-    uint8_t NO_SYNC_TMPL;
-    double CLK_SPD;
-} TV_MODE;
+#define SYNC 241
+#define NO_SYNC 240
 
-typedef struct {
-    uint width;
-    uint height;
-    int shift_x;
-    int shift_y;
-    uint8_t* data;
-    uint8_t bitness;
-} graphics_buffer_t;
-
-
-//режим видеовыхода
-static TV_MODE __scratch_y("_driver_text") v_mode = {
-    .H_len = 512,
-    .N_lines = 525,
-    .SYNC_TMPL = 241,
-    .NO_SYNC_TMPL = 240,
-    .CLK_SPD = 31500000.0
-};
-
-static graphics_buffer_t __scratch_y("_driver_text") graphics_buffer = {
-    .data = NULL,
-    .shift_x = 0,
-    .shift_y = 0,
-    .width = SCREEN_WIDTH,
-    .height = SCREEN_HEIGHT,
-};
-
-//буферы строк
-//количество буферов задавать кратно степени двойки
-//
 #define N_LINE_BUF_log2 (2)
-#define N_LINE_BUF_DMA (1<<N_LINE_BUF_log2)
-#define N_LINE_BUF (N_LINE_BUF_DMA)
+#define N_LINE_BUF (1 << N_LINE_BUF_log2)
 
-//максимальный размер строки
-#define LINE_SIZE_MAX (512)
+static uint8_t* lines_buf = 0;
+static uint8_t* __scratch_y("tv_driver_data") rd_addr_DMA_CTRL[N_LINE_BUF] __attribute__((aligned(4 * N_LINE_BUF)));
 
-//указатели на буферы строк
-//выравнивание нужно для кольцевого буфера
-static uint32_t __scratch_y("_driver_text") rd_addr_DMA_CTRL[N_LINE_BUF * 2]__attribute__ ((aligned (4*N_LINE_BUF_DMA)));
-//непосредственно буферы строк
-
-#ifdef HDMI
-extern uint32_t hdmi_conv_color[1224];
-static uint32_t* lines_buf = hdmi_conv_color; // [N_LINE_BUF][LINE_SIZE_MAX / 4] = reinterpert_cast<>conv_color;
-#else
-static uint32_t* lines_buf = NULL; // [N_LINE_BUF][LINE_SIZE_MAX / 4] = reinterpert_cast<>conv_color;
-#endif
-
+static uint offs_prg0 = 0;
+static uint offs_prg1 = 0;
 static int SM_video = -1;
 static int SM_conv = -1;
 
-//DMA каналы
-//каналы работы с первичным графическим буфером
-static int dma_chan_ctrl = -1;
-static int dma_chan = -1;
-//каналы работы с конвертацией палитры
-static int dma_chan_pal_conv_ctrl = -1;
-static int dma_chan_pal_conv = -1;
+static int dma_chan_ctrl;
+static int dma_chan;
+static int dma_chan_pal_conv_ctrl;
+static int dma_chan_pal_conv;
 
-//ДМА палитра для конвертации
-static __aligned(512) __scratch_y("palette_conv") uint32_t conv_color[128];
+static uint16_t __scratch_y("palette_conv") conv_color[256] __attribute__((aligned(512)));
+static repeating_timer_t video_timer;
 
-enum graphics_mode_t {
-    TEXTMODE_DEFAULT,
-    GRAPHICSMODE_DEFAULT
-};
-
-int tv_get_default_mode(void) {
-    return TEXTMODE_DEFAULT;
-}
-
-static enum graphics_mode_t __scratch_y("_driver_text") graphics_mode;
-static output_format_e __scratch_y("_driver_text") active_output_format;
-static repeating_timer_t __scratch_y("_driver_text") video_timer;
-
-//программа установки начального адреса массива-конвертора
-static void pio_set_x(PIO pio, const int sm, const uint32_t v) {
-    const uint instr_shift = pio_encode_in(pio_x, 4);
-    const uint instr_mov = pio_encode_mov(pio_x, pio_isr);
-    for (int i = 0; i < 8; i++) {
-        const uint32_t nibble = v >> i * 4 & 0xf;
-        pio_sm_exec(pio, sm, pio_encode_set(pio_x, nibble));
-        pio_sm_exec(pio, sm, instr_shift);
-    }
-    pio_sm_exec(pio, sm, instr_mov);
-}
-
-//определение палитры
 void tv_set_palette(uint8_t i, uint32_t color888) {
     if (i >= 240) return;
-    uint8_t conv0[] = { 0b00, 0b00, 0b01, 0b10, 0b10, 0b10, 0b11, 0b11 };
-    uint8_t conv1[] = { 0b00, 0b01, 0b01, 0b01, 0b10, 0b11, 0b11, 0b11 };
-    uint8_t B = (color888 & 0xff) / 42;
-    uint8_t G = (color888 >> 8 & 0xff) / 42;
-    uint8_t R = (color888 >> 16 & 0xff) / 42;
-    uint8_t c_hi = conv0[R] << 4 | conv0[G] << 2 | conv0[B];
-    uint8_t c_lo = conv1[R] << 4 | conv1[G] << 2 | conv1[B];
-    uint16_t palette16_mask = 0xc0 << 8 | 0xc0;
-    uint16_t* conv_color16 = (uint16_t *)conv_color;
-    conv_color16[i] = (c_hi << 8 | c_lo) & 0x3f3f | palette16_mask;
+    static const uint8_t conv0[] = { 0b00, 0b00, 0b01, 0b10, 0b10, 0b10, 0b11, 0b11 };
+    static const uint8_t conv1[] = { 0b00, 0b01, 0b01, 0b01, 0b10, 0b11, 0b11, 0b11 };
+    const uint8_t B = (color888 & 0xff) / 42;
+    const uint8_t G = (color888 >> 8 & 0xff) / 42;
+    const uint8_t R = (color888 >> 16 & 0xff) / 42;
+    const uint8_t c_hi = conv0[R] << 4 | conv0[G] << 2 | conv0[B];
+    const uint8_t c_lo = conv1[R] << 4 | conv1[G] << 2 | conv1[B];
+    conv_color[i] = 0xc0c0 | c_hi << 8 | c_lo;
+}
+
+// Halves of the lines with frame sync: 0 - |___|--, 1 - |_|----, 2 - |__|---, 3 - ------
+static uint8_t* __time_critical_func(half_line)(uint8_t* p, uint32_t type) {
+    const uint32_t half = LINE_SIZE / 2;
+    const uint32_t sync = type == 0 ? half - SYNC_SIZE : type == 1 ? SYNC_SIZE / 2 : type == 2 ? SYNC_SIZE : 0;
+    video_fill(p, SYNC, sync);
+    video_fill(p + sync, NO_SYNC, half - sync);
+    return p + half;
 }
 
 //основная функция заполнения буферов видеоданных
-static void __scratch_y("tv_main_loop") main_video_loopTV() {
-    static uint dma_inx_out = 0;
-    static uint lines_buf_inx = 0;
-    if (dma_chan_ctrl == -1) return; //не определен дма канал
-    //получаем индекс выводимой строки
-    uint dma_inx = (N_LINE_BUF_DMA - 2 + (dma_channel_hw_addr(dma_chan_ctrl)->read_addr - (uint32_t)rd_addr_DMA_CTRL) /
-                    4) % (N_LINE_BUF_DMA);
-    static uint32_t line_active = 0;
-    static uint8_t* input_buffer = NULL;
-    static uint32_t frame_i = 0;
-    //while(n_loop--)
-    while (dma_inx_out != dma_inx) {
-        //режим VGA
-        line_active++;
-        if (line_active == v_mode.N_lines) {
-            line_active = 0;
-            frame_i++;
-            input_buffer = graphics_buffer.data;
+static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) {
+    static uint32_t inx_out = 0;
+    static uint32_t line = 0;
+    while (true) {
+        //индекс выводимой строки
+        const uint32_t inx = (dma_hw->ch[dma_chan_ctrl].read_addr - (uint32_t)rd_addr_DMA_CTRL) / 4 - 2;
+        if (inx_out == (inx & (N_LINE_BUF - 1))) break;
+        uint8_t* p = rd_addr_DMA_CTRL[inx_out];
+        inx_out = (inx_out + 1) & (N_LINE_BUF - 1);
+        if (++line == N_LINES) line = 0;
+        int32_t type = -1; // types of halves: first | second << 2
+        if (line < 5) {
+            type = (0x55400u >> (line * 4)) & 15;
+        } else if (line >= 310 && line < 318) {
+            type = (0xD5500155u >> ((line - 310) * 4)) & 15;
+        } else if (line == 622) {
+            type = 6;
         }
-        lines_buf_inx = (lines_buf_inx + 1) % N_LINE_BUF;
-        uint8_t* output_buffer = lines_buf + lines_buf_inx * LINE_SIZE_MAX / 4;
-        bool is_line_visible = true;
-        // if (false)
-        switch (active_output_format) {
-            case TV_OUT_PAL:
-                switch (line_active) {
-                    case 0:
-                    case 1:
-                        //|___|--|___|--| type=1
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        is_line_visible = false;
-                        break;
-                    case 2:
-                        // ____|--|_|----type=2
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 3:
-                    case 4: //|_|----|_|---- type=0
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 5:
-                        break; //шаблон как у видимой строки, но без изображения
-                    case 310:
-                    case 311:
-                        //|_|----|_|---- type=0
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 312:
-                        //|_|---|____|--| type=3
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        is_line_visible = false;
-                        break;
-                    case 313:
-                    case 314:
-                        //|___|--|___|--| type=1
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        is_line_visible = false;
-                        break;
-                    case 315:
-                    case 316:
-                        //|_|----|_|---- type=0
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 317:
-                        //|_|---------type=4
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 622:
-                        //|__|---|_|----type=5
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                }
-                break;
-            case TV_OUT_NTSC:
-                switch (line_active) {
-                    case 0:
-                    case 1:
-                    case 2:
-                        //|_|----|_|---- type=0
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 3:
-                    case 4:
-                    case 5:
-                        //|___|--|___|--| type=1
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        is_line_visible = false;
-                        break;
-                    case 6:
-                    case 7:
-                    case 8:
-                        //|_|----|_|---- type=0
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 262:
-                        //|__|---|_|----type=5
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 263:
-                    case 264:
-                        //|_|----|_|---- type=0
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 265:
-                        //|_|---|____|--| type=3
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        is_line_visible = false;
-                        break;
-                    case 266:
-                    case 267:
-                        //|___|--|___|--| type=1
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        is_line_visible = false;
-                        break;
-                    case 268:
-                        // ____|--|_|----type=2
-                        memset(output_buffer, v_mode.SYNC_TMPL, (v_mode.H_len / 2) - v_mode.sync_size);
-                        output_buffer += (v_mode.H_len / 2) - v_mode.sync_size;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.sync_size);
-                        output_buffer += v_mode.sync_size;
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 269:
-                    case 270:
-                        //|_|----|_|---- type=0
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        output_buffer += (v_mode.H_len / 2) - (v_mode.sync_size / 2);
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len / 2) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    case 271:
-                        //|_|---------type=4
-                        memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size / 2);
-                        output_buffer += v_mode.sync_size / 2;
-                        memset(output_buffer, v_mode.NO_SYNC_TMPL, (v_mode.H_len) - (v_mode.sync_size / 2));
-                        is_line_visible = false;
-                        break;
-                    default:
-                        break;
-                }
-                break;
+        if (type >= 0) {
+            half_line(half_line(p, type & 3), type >> 2);
+            continue;
         }
-        //ТВ строка с изображением
-        if (is_line_visible) {
-            memset(output_buffer, v_mode.SYNC_TMPL, v_mode.sync_size);
-            memset(output_buffer + v_mode.sync_size, v_mode.NO_SYNC_TMPL, v_mode.begin_img_shx - v_mode.sync_size);
-            int post_img_clear = 32;
-            memset(output_buffer + (v_mode.H_len - post_img_clear), v_mode.NO_SYNC_TMPL, post_img_clear);
-            output_buffer += v_mode.begin_img_shx;
-            int y = -1;
-            switch (active_output_format) {
-                case TV_OUT_PAL:
-                    if ((line_active > 4) && (line_active < 310)) { y = line_active - 23; };
-                    if ((line_active > 317) && (line_active < 622)) { y = line_active - 335; };
-                    y -= 24;
-                    break;
-                case TV_OUT_NTSC:
-                    if ((line_active > 8) && (line_active < 262)) { y = line_active - 20; };
-                    if ((line_active > 271)) { y = line_active - 282; };
-                    break;
-            }
-            if (y >= 240 || y < 0 || input_buffer == NULL) {
-                //вне изображения
-                memset(output_buffer, v_mode.NO_SYNC_TMPL, v_mode.H_len - v_mode.begin_img_shx);
-            }
-            else {
-                //зона изображения
-                if (active_output_format == TV_OUT_PAL) output_buffer += 33;
-                if (graphics_buffer.data)
-                switch (graphics_mode) {
-                    default:
-                    case GRAPHICSMODE_DEFAULT: {
-                        //для 8-битного буфера
-                        uint8_t* input_buffer8 = input_buffer + y * graphics_buffer.width;
-                        if (input_buffer != NULL) {
-                            // TODO: shift_y, background_color
-                            for (uint x = graphics_buffer.shift_x; x--;) {
-                                *output_buffer++ = 200;
-                            }
-                            for (uint x = graphics_buffer.width; x--;) {
-                                *output_buffer++ = *input_buffer8 < 240 ? *input_buffer8 : 0;
-                                input_buffer8++;
-                            }
-                            for (uint x = graphics_buffer.shift_x; x--;) {
-                                *output_buffer++ = 200;
-                            }
-                        }
-                        break;
-                    }
-                    case TEXTMODE_DEFAULT: { // TODO: 80*30
-                        int cur_line = (pos_y << 3) + 7;
-                        uint8_t* text_buffer = graphics_buffer.data;
-                        *output_buffer++ = 200;
-                        for (int x = 0; x < graphics_buffer.width; x++) {
-                            if (cur_line == y && pos_x == x) {
-                                uint8_t c = textmode_palette[_cursor_color & 0xf];
-                                for (int bit = 4; bit--;) {
-                                    *output_buffer++ = c;
-                                }
-                                continue;
-                            }
-                            const uint16_t offset = y / 8 * (graphics_buffer.width * 2) + x * 2;
-                            const uint8_t c = text_buffer[offset];
-                            const uint8_t colorIndex = text_buffer[offset + 1];
-                            uint8_t glyph_row = font_6x8[c * 8 + y % 8];
-                            for (int bit = 6; bit--;) {
-                                *output_buffer++ = glyph_row & 1
-                                                       ? textmode_palette[colorIndex & 0xf] //цвет шрифта
-                                                       : textmode_palette[colorIndex >> 4]; //цвет фона
-                                glyph_row >>= 1;
-                            }
-                        }
-                        *output_buffer = 200;
-                        break;
-                    }
-                }
-            }
+        video_fill(p, SYNC, SYNC_SIZE);
+        const uint32_t y = line < 310 ? line - (23 + 24) : line < 622 ? line - (335 + 24) : 240;
+        const video_renderer_fn renderer = video_renderer;
+        if (y < 240 && renderer && renderer(p + IMAGE_SHIFT, y)) {
+            video_fill(p + SYNC_SIZE, NO_SYNC, IMAGE_SHIFT - SYNC_SIZE);
+            video_fill(p + IMAGE_SHIFT + 320, NO_SYNC, LINE_SIZE - IMAGE_SHIFT - 320);
+        } else {
+            video_fill(p + SYNC_SIZE, NO_SYNC, LINE_SIZE - SYNC_SIZE);
         }
-        rd_addr_DMA_CTRL[dma_inx_out] = lines_buf + lines_buf_inx * LINE_SIZE_MAX / 4;
-        //включаем заполненный буфер в данные для вывода
-        dma_inx_out = (dma_inx_out + 1) % (N_LINE_BUF_DMA);
-        dma_inx = (N_LINE_BUF_DMA - 2 + (dma_channel_hw_addr(dma_chan_ctrl)->read_addr - (uint32_t)rd_addr_DMA_CTRL) /
-                   4) % (N_LINE_BUF_DMA);
     }
-}
-
-void tv_set_offset(const int x, const int y) {
-    graphics_buffer.shift_x = x;
-    graphics_buffer.shift_y = y;
-};
-
-static bool __not_in_flash_func(video_timer_callbackTV(repeating_timer_t *rt)) {
-    main_video_loopTV();
     return true;
 }
 
 //выделение и настройка общих ресурсов - 4 DMA канала, PIO программ и 2 SM
-void tv_init_inner(const output_format_e output_format) {
-    active_output_format = output_format;
-    switch (active_output_format) {
-        case TV_OUT_NTSC:
-            v_mode.CLK_SPD = 2 * 3.1 * 1e6;
-            v_mode.N_lines = 525;
-            v_mode.H_len = v_mode.CLK_SPD / 1e6 * 63.9;
-            v_mode.H_len &= 0xfffffffc;
-            v_mode.sync_size = 4.7 * v_mode.H_len / 64;
-            v_mode.begin_img_shx = 10.5 * v_mode.H_len / 64;
-            v_mode.img_size_x = v_mode.H_len - 12 * v_mode.H_len / 64;
-            v_mode.img_size_x &= 0xfffffffc;
-            break;
-        case TV_OUT_PAL:
-            v_mode.CLK_SPD = 2 * 3.733333333 * 1e6;
-            v_mode.N_lines = 625;
-            v_mode.H_len = v_mode.CLK_SPD / 1e6 * 63.9;
-            v_mode.H_len &= 0xfffffffc;
-            v_mode.sync_size = 4.7 * v_mode.H_len / 64;
-            v_mode.begin_img_shx = 10.5 * v_mode.H_len / 64;
-            v_mode.img_size_x = v_mode.H_len - 12 * v_mode.H_len / 64;
-            v_mode.img_size_x &= 0xfffffffc;
-            break;
-    }
-    //настройка PIO
+bool tv_start(void) {
+    lines_buf = (uint8_t*)pvPortMalloc(N_LINE_BUF * LINE_SIZE);
+    if (!lines_buf) return false;
+    video_fill(lines_buf, NO_SYNC, N_LINE_BUF * LINE_SIZE);
+    for (int i = 0; i < N_LINE_BUF; ++i) rd_addr_DMA_CTRL[i] = lines_buf + i * LINE_SIZE;
+
     SM_video = pio_claim_unused_sm(PIO_VIDEO, true);
-    SM_conv = pio_claim_unused_sm(PIO_VIDEO_ADDR, true);
-    //выделение  DMA каналов
+    SM_conv = pio_claim_unused_sm(PIO_VIDEO, true);
     dma_chan_ctrl = dma_claim_unused_channel(true);
     dma_chan = dma_claim_unused_channel(true);
     dma_chan_pal_conv_ctrl = dma_claim_unused_channel(true);
     dma_chan_pal_conv = dma_claim_unused_channel(true);
 
     //заполнение палитры по умолчанию(ч.б.)
-    for (int ci = 0; ci < 240; ci++) tv_set_palette(ci, (ci << 16) | (ci << 8) | ci); //
+    for (int i = 0; i < 240; ++i) tv_set_palette(i, (i << 16) | (i << 8) | i);
+    for (int i = 0; i < 16; ++i) tv_set_palette(200 + i, video_text_colors[i]);
+    video_bgcolor = 200;
+    conv_color[NO_SYNC] = 0b1100000011000000; //нет синхры
+    conv_color[SYNC] = 0b1000000010000000; //есть синхра
 
-    //---------------
-
-    uint offs_prg0 = 0;
-    uint offs_prg1 = 0;
-    const int base_inx = 240;
-
-    offs_prg1 = pio_add_program(PIO_VIDEO_ADDR, &pio_program_conv_addr_TV);
+    offs_prg1 = pio_add_program(PIO_VIDEO, &pio_program_conv_addr_TV);
     offs_prg0 = pio_add_program(PIO_VIDEO, &program_pio_TV);
-    pio_set_x(PIO_VIDEO_ADDR, SM_conv, (uint32_t)conv_color >> 9);
-    uint16_t* conv_color16 = (uint16_t *)conv_color;
-
-    conv_color16[base_inx] = 0b1100000011000000; //нет синхры
-    conv_color16[base_inx + 1] = 0b1000000010000000; //есть синхра
-
+    video_pio_set_x(SM_conv, (uint32_t)conv_color >> 9);
 
     //настройка PIO SM для конвертации
-
     pio_sm_config c_c = pio_get_default_sm_config();
-
     sm_config_set_wrap(&c_c, offs_prg1, offs_prg1 + (pio_program_conv_addr_TV.length - 1));
     sm_config_set_in_shift(&c_c, true, false, 32);
-
-    pio_sm_init(PIO_VIDEO_ADDR, SM_conv, offs_prg1, &c_c);
-    pio_sm_set_enabled(PIO_VIDEO_ADDR, SM_conv, true);
+    pio_sm_init(PIO_VIDEO, SM_conv, offs_prg1, &c_c);
+    pio_sm_set_enabled(PIO_VIDEO, SM_conv, true);
 
     //настройка PIO SM для вывода данных
     c_c = pio_get_default_sm_config();
-
-
-    //настройка рабочей SM TV
     sm_config_set_wrap(&c_c, offs_prg0, offs_prg0 + (program_pio_TV.length - 1));
     for (int i = 0; i < 8; i++) {
-        gpio_set_slew_rate(TV_BASE_PIN + i, GPIO_SLEW_RATE_FAST);
         pio_gpio_init(PIO_VIDEO, TV_BASE_PIN + i);
         gpio_set_drive_strength(TV_BASE_PIN + i, GPIO_DRIVE_STRENGTH_12MA);
         gpio_set_slew_rate(TV_BASE_PIN + i, GPIO_SLEW_RATE_FAST);
     }
     pio_sm_set_consecutive_pindirs(PIO_VIDEO, SM_video, TV_BASE_PIN, 8, true); //конфигурация пинов на выход
     sm_config_set_out_pins(&c_c, TV_BASE_PIN, 8);
-
     sm_config_set_out_shift(&c_c, true, true, 16);
     sm_config_set_fifo_join(&c_c, PIO_FIFO_JOIN_TX);
-
     pio_sm_init(PIO_VIDEO, SM_video, offs_prg0, &c_c);
     tv_reclock();
     pio_sm_set_enabled(PIO_VIDEO, SM_video, true);
 
-    //настройки DMA
-
     //основной рабочий канал
-    dma_channel_config cfg_dma = dma_channel_get_default_config(dma_chan);
-    channel_config_set_transfer_data_size(&cfg_dma, DMA_SIZE_8);
-    channel_config_set_chain_to(&cfg_dma, dma_chan_ctrl); // chain to other channel
-
-    channel_config_set_read_increment(&cfg_dma, true);
-    channel_config_set_write_increment(&cfg_dma, false);
-
-
-    uint dreq = DREQ_PIO1_TX0 + SM_conv;
-    if (PIO_VIDEO_ADDR == pio0) dreq = DREQ_PIO0_TX0 + SM_conv;
-    channel_config_set_dreq(&cfg_dma, dreq);
-
-    dma_channel_configure(
-        dma_chan,
-        &cfg_dma,
-        &PIO_VIDEO_ADDR->txf[SM_conv], // Write address
-        lines_buf, // read address
-        v_mode.H_len / 1, //
-        false // Don't start yet
-    );
-
+    video_dma_setup(dma_chan, dma_chan_ctrl, DMA_SIZE_8, true, pio_get_dreq(PIO_VIDEO, SM_conv, true),
+        &PIO_VIDEO->txf[SM_conv], lines_buf, LINE_SIZE);
     //контрольный канал для основного
-    cfg_dma = dma_channel_get_default_config(dma_chan_ctrl);
-    channel_config_set_transfer_data_size(&cfg_dma, DMA_SIZE_32);
-    channel_config_set_chain_to(&cfg_dma, dma_chan); // chain to other channel
-
-    channel_config_set_read_increment(&cfg_dma, true);
-    channel_config_set_write_increment(&cfg_dma, false);
-    channel_config_set_ring(&cfg_dma,false, 2 + N_LINE_BUF_log2);
-
-
-    dma_channel_configure(
-        dma_chan_ctrl,
-        &cfg_dma,
-        &dma_hw->ch[dma_chan].read_addr, // Write address
-        rd_addr_DMA_CTRL, // read address
-        1, //
-        false // Don't start yet
-    );
-
+    video_dma_setup(dma_chan_ctrl, dma_chan, DMA_SIZE_32, true, DREQ_FORCE,
+        &dma_hw->ch[dma_chan].read_addr, rd_addr_DMA_CTRL, 1);
+    dma_channel_config cfg = dma_get_channel_config(dma_chan_ctrl);
+    channel_config_set_ring(&cfg, false, 2 + N_LINE_BUF_log2);
+    dma_channel_set_config(dma_chan_ctrl, &cfg, false);
     //канал - конвертер палитры
-    cfg_dma = dma_channel_get_default_config(dma_chan_pal_conv);
-
-    const int n_trans_data = 1;
-
-    channel_config_set_transfer_data_size(&cfg_dma, DMA_SIZE_16);
-
-
-    channel_config_set_chain_to(&cfg_dma, dma_chan_pal_conv_ctrl); // chain to other channel
-
-    channel_config_set_read_increment(&cfg_dma, false);
-    channel_config_set_write_increment(&cfg_dma, false);
-
-    dreq = DREQ_PIO1_TX0 + SM_video;
-    if (PIO_VIDEO == pio0) dreq = DREQ_PIO0_TX0 + SM_video;
-    channel_config_set_dreq(&cfg_dma, dreq);
-
-    dma_channel_configure(
-        dma_chan_pal_conv,
-        &cfg_dma,
-        &PIO_VIDEO->txf[SM_video], // Write address
-        &conv_color[0], // read address
-        n_trans_data, //
-        false // Don't start yet
-    );
-
+    video_dma_setup(dma_chan_pal_conv, dma_chan_pal_conv_ctrl, DMA_SIZE_16, false, pio_get_dreq(PIO_VIDEO, SM_video, true),
+        &PIO_VIDEO->txf[SM_video], conv_color, 1);
     //канал управления конвертером палитры
-
-    cfg_dma = dma_channel_get_default_config(dma_chan_pal_conv_ctrl);
-    channel_config_set_transfer_data_size(&cfg_dma, DMA_SIZE_32);
-    channel_config_set_chain_to(&cfg_dma, dma_chan_pal_conv); // chain to other channel
-
-    channel_config_set_read_increment(&cfg_dma, false);
-    channel_config_set_write_increment(&cfg_dma, false);
-
-    dreq = DREQ_PIO1_RX0 + SM_conv;
-    if (PIO_VIDEO_ADDR == pio0) dreq = DREQ_PIO0_RX0 + SM_conv;
-
-    channel_config_set_dreq(&cfg_dma, dreq);
-
-    dma_channel_configure(
-        dma_chan_pal_conv_ctrl,
-        &cfg_dma,
-        &dma_hw->ch[dma_chan_pal_conv].read_addr, // Write address
-        &PIO_VIDEO_ADDR->rxf[SM_conv], // read address
-        1, //
-        true // start yet
-    );
-
-
+    video_dma_setup(dma_chan_pal_conv_ctrl, dma_chan_pal_conv, DMA_SIZE_32, false, pio_get_dreq(PIO_VIDEO, SM_conv, false),
+        &dma_hw->ch[dma_chan_pal_conv].read_addr, &PIO_VIDEO->rxf[SM_conv], 1);
+    dma_start_channel_mask(1u << dma_chan_pal_conv_ctrl);
     dma_start_channel_mask(1u << dma_chan_ctrl);
 
-    int hz = 50000;
-    if (!add_repeating_timer_us(1000000 / hz, video_timer_callbackTV, NULL, &video_timer)) {
-        return;
-    }
-};
-
-void tv_init() {
-    tv_init_inner(TV_OUT_PAL);
-    // FIXME сделать конфигурацию пользователем
-    tv_set_palette(200, RGB888(0x00, 0x00, 0x00)); //black
-    tv_set_palette(201, RGB888(0x00, 0x00, 0xC4)); //blue
-    tv_set_palette(202, RGB888(0x00, 0xC4, 0x00)); //green
-    tv_set_palette(203, RGB888(0x00, 0xC4, 0xC4)); //cyan
-    tv_set_palette(204, RGB888(0xC4, 0x00, 0x00)); //red
-    tv_set_palette(205, RGB888(0xC4, 0x00, 0xC4)); //magenta
-    tv_set_palette(206, RGB888(0xC4, 0x7E, 0x00)); //brown
-    tv_set_palette(207, RGB888(0xC4, 0xC4, 0xC4)); //light gray
-    tv_set_palette(208, RGB888(0x4E, 0x4E, 0x4E)); //dark gray
-    tv_set_palette(209, RGB888(0x4E, 0x4E, 0xDC)); //light blue
-    tv_set_palette(210, RGB888(0x4E, 0xDC, 0x4E)); //light green
-    tv_set_palette(211, RGB888(0x4E, 0xF3, 0xF3)); //light cyan
-    tv_set_palette(212, RGB888(0xDC, 0x4E, 0x4E)); //light red
-    tv_set_palette(213, RGB888(0xF3, 0x4E, 0xF3)); //light magenta
-    tv_set_palette(214, RGB888(0xF3, 0xF3, 0x4E)); //yellow
-    tv_set_palette(215, RGB888(0xFF, 0xFF, 0xFF)); //white
+    return add_repeating_timer_us(20, video_timer_callbackTV, NULL, &video_timer);
 }
 
-void tv_clr_scr(const uint8_t color) {
-    if (graphics_buffer.data) {
-        memset(graphics_buffer.data, color, graphics_buffer.height * graphics_buffer.width * (graphics_buffer.bitness >> 3));
-    }
+void tv_stop(void) {
+    if (!lines_buf) return; // it was not started
+    cancel_repeating_timer(&video_timer);
+    video_dma_stop((1u << dma_chan_ctrl) | (1u << dma_chan) | (1u << dma_chan_pal_conv_ctrl) | (1u << dma_chan_pal_conv), 0);
+    pio_set_sm_mask_enabled(PIO_VIDEO, (1u << SM_video) | (1u << SM_conv), false);
+    pio_remove_program(PIO_VIDEO, &pio_program_conv_addr_TV, offs_prg1);
+    pio_remove_program(PIO_VIDEO, &program_pio_TV, offs_prg0);
+    pio_sm_unclaim(PIO_VIDEO, SM_video);
+    pio_sm_unclaim(PIO_VIDEO, SM_conv);
+    SM_video = -1;
+    vPortFree(lines_buf);
+    lines_buf = 0;
 }
-
-
-void tv_set_mode(int mode) {
-    switch (mode) {
-        case TEXTMODE_DEFAULT:
-            graphics_buffer.width = 53;
-            graphics_buffer.height = 30;
-            graphics_buffer.bitness = 16;
-            break;
-        default:
-            graphics_buffer.width = 320;
-            graphics_buffer.height = 240;
-            graphics_buffer.bitness = 8;
-            break;
-    }
-    graphics_mode = mode;
-    pos_x = 0;
-    pos_y = 0;
-    if (!lock_buffer) {
-        if (graphics_buffer.data) vPortFree(graphics_buffer.data);
-        graphics_buffer.data = pvPortCalloc(graphics_buffer.width * graphics_buffer.height, graphics_buffer.bitness >> 3);
-    }
-}
-
-void tv_set_bgcolor(uint32_t color888) //определяем зарезервированный цвет в палитре
-{
-    tv_set_palette(255, color888);
-};
 
 void tv_reclock(void) {
-    if (SM_video >= 0) pio_sm_set_clkdiv(PIO_VIDEO, SM_video, clock_get_hz(clk_sys) / (2 * v_mode.CLK_SPD));
-}
-
-void tv_driver_init(void) {
-    lines_buf = pvPortCalloc(N_LINE_BUF * LINE_SIZE_MAX >> 2, sizeof(uint32_t));
-    tv_set_bgcolor(0x000000);
-}
-
-void tv_cleanup(void) {
-    /* TODO:
-    vga_context_t* cleanup = vga_context;
-    vga_context = 0;
-    if (cleanup) {
-        if (!lock_buffer && cleanup->graphics_buffer) vPortFree(cleanup->graphics_buffer);
-        if (cleanup->lines_pattern_data) vPortFree(cleanup->lines_pattern_data);
-        if (cleanup->txt_palette_fast) vPortFree(cleanup->txt_palette_fast);
-        vPortFree(cleanup);
-    }
-    */
-}
-
-bool tv_is_mode_text(int mode) {
-    return mode <= TEXTMODE_DEFAULT;
-}
-
-bool tv_is_text_mode() {
-    return tv_is_mode_text(graphics_mode);
-}
-
-int tv_get_mode(void) {
-    return graphics_mode;
-}
-
-uint32_t tv_console_width(void) {
-    return graphics_buffer.width;
-}
-uint32_t tv_console_height(void) {
-    return graphics_buffer.height;
-}
-uint8_t* get_tv_buffer(void) {
-    return graphics_buffer.data;
-}
-void set_tv_buffer(uint8_t* b) {
-    graphics_buffer.data = b;
-}
-
-uint8_t get_tv_buffer_bitness(void) {
-    return graphics_buffer.bitness;
-}
-
-size_t tv_buffer_size() {
-    if (!graphics_buffer.data) return 0;
-    return graphics_buffer.height * graphics_buffer.width * (graphics_buffer.bitness >> 3);
-}
-
-void tv_lock_buffer(bool b) {
-    lock_buffer = b;
-}
-
-void tv_set_cursor_color(uint8_t color) {
-    _cursor_color = color;
+    if (SM_video < 0) return;
+    const uint32_t div = clock_get_hz(clk_sys) * 3 / 175000; // 44.8 / 3 MHz, 8 bits of the fraction
+    pio_sm_set_clkdiv_int_frac(PIO_VIDEO, SM_video, div >> 8, div & 0xFF);
 }

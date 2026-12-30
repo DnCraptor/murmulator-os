@@ -8,12 +8,7 @@ include(FreeRTOS_Kernel_import.cmake)
 project(murmulator-os C CXX ASM)
 pico_sdk_init()
 
-option(VGA "Enable VGA" ON)
-#option(TFT "Enable TFT display" OFF)
-#option(ILI9341 "Enable TFT ILI9341 display" OFF)
 #option(FLASH_SIZE "Target Flash Size" 16384)
-
-set(VGA ON)
 
 if(NOT FLASH_SIZE)
 #set(FLASH_SIZE 2048)
@@ -22,7 +17,7 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_VERSION "0.4.0")
+set(MOS_VERSION "0.5.0")
 
 # Target board, the names are the same as in pico-launcher:
 #  m1p1 - Murmulator 1.x
@@ -66,10 +61,8 @@ add_subdirectory(drivers/nespad)
 add_subdirectory(drivers/psram)
 
 add_subdirectory(drivers/vga-nextgen)
-#add_subdirectory(drivers/st7789)
 add_subdirectory(drivers/hdmi)
 add_subdirectory(drivers/tv)
-add_subdirectory(drivers/tv-software)
 add_subdirectory(drivers/graphics)
 
 # INCLUDE FILES THAT SHOULD BE COMPILED:
@@ -151,7 +144,6 @@ target_compile_options(${PROJECT_NAME} PUBLIC
 )
 endif ()
 
-#set(DEFAULT_VIDEO_DRIVER SOFTTV_DRV)
 #set(DEFAULT_VIDEO_DRIVER RGB_DRV)
 if(MOS_BOARD STREQUAL "PCp1")
     set(DEFAULT_VIDEO_DRIVER HDMI_DRV)
@@ -176,7 +168,8 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
         #DEBUG_APP_LOAD=1
         #CFG_TUSB_DEBUG=3
 
-        M_API_VERSION=26
+        M_API_VERSION=27
+        DRV_API_VERSION=27
         MIN_API_VERSION=14
         MOS_VERSION_STR="${MOS_VERSION}"
         DEFAULT_VIDEO_DRIVER=${DEFAULT_VIDEO_DRIVER}
@@ -324,31 +317,12 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
     OS_FLASH_SIZE=${OS_FLASH_SIZE}
 )
 
-IF (TFT)
-    target_link_libraries(${PROJECT_NAME} PRIVATE st7789)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE TFT)
-    SET(BUILD_NAME "${BUILD_NAME}-TFT")
-    IF (ILI9341)
-        SET(BUILD_NAME "${BUILD_NAME}-ILI9341")
-        target_compile_definitions(${PROJECT_NAME} PRIVATE ILI9341)
-    ELSE ()
-        SET(BUILD_NAME "${BUILD_NAME}-ST7789")
-    ENDIF ()
+target_link_libraries(${PROJECT_NAME} PRIVATE vga-nextgen hdmi tv)
+IF (MOS_BOARD STREQUAL "PCp1")
+    # VGA and RGB outputs are linked there as a part of M-OS API only
+    SET(BUILD_NAME "${BUILD_NAME}-HDMI")
 ELSE ()
-    target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
-    target_link_libraries(${PROJECT_NAME} PRIVATE vga-nextgen)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE HDMI)
-    target_link_libraries(${PROJECT_NAME} PRIVATE hdmi)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE TV)
-    target_link_libraries(${PROJECT_NAME} PRIVATE tv)
-   # target_compile_definitions(${PROJECT_NAME} PRIVATE SOFTTV)
-   # target_link_libraries(${PROJECT_NAME} PRIVATE tv-software)
-    IF (MOS_BOARD STREQUAL "PCp1")
-        # VGA and RGB drivers are linked there as a part of M-OS API only
-        SET(BUILD_NAME "${BUILD_NAME}-HDMI")
-    ELSE ()
-        SET(BUILD_NAME "${BUILD_NAME}-VGA-HDMI-RGB")
-    ENDIF ()
+    SET(BUILD_NAME "${BUILD_NAME}-VGA-HDMI-RGB")
 ENDIF ()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")

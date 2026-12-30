@@ -359,6 +359,10 @@ unsigned long __in_systable() __aligned(4096) sys_table_ptrs[] = {
     __aeabi_uldivmod, // 264
     __aeabi_uidivmod, // 265
     __aeabi_ldivmod, // 266
+    // API v.27
+    graphics_install_driver, // 267
+    get_graphics_state, // 268
+    set_video_renderer, // 269
     // TODO:
     0
 };
