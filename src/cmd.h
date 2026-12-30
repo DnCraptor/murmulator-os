@@ -23,6 +23,7 @@ typedef struct {
     char* del_addr;
     char* prg_addr;
     uint16_t sec_num;
+    uint32_t size;
 } sect_entry_t;
 
 static void sect_entry_deallocator(sect_entry_t* s) {
@@ -81,6 +82,7 @@ cmd_ctx_t* get_cmd_startup_ctx(); // system
 cmd_ctx_t* get_cmd_ctx();
 cmd_ctx_t* clone_ctx(cmd_ctx_t* src);
 void remove_ctx(cmd_ctx_t*);
+void remove_pipe(cmd_ctx_t*); // all contexts after the specified one
 void set_ctx_var(cmd_ctx_t*, const char* key, const char* val);
 char* get_ctx_var(cmd_ctx_t*, const char* key);
 void cleanup_ctx(cmd_ctx_t* src);

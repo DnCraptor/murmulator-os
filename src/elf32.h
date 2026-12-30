@@ -22,6 +22,24 @@ extern "C" {
 
 #define PT_LOAD 0x00000001u
 
+#define ET_REL 1
+
+// section types
+#define SHT_SYMTAB 2
+#define SHT_RELA 4
+#define SHT_NOBITS 8
+#define SHT_ARM_ATTRIBUTES 0x70000003u
+// section flags
+#define SHF_WRITE 1
+#define SHF_ALLOC 2
+// special section indexes of a symbol
+#define SHN_UNDEF 0
+#define SHN_LORESERVE 0xFF00
+
+// The only relocations, that are produced by GCC for Cortex-M0+ (ARMv6-M)
+#define R_ARM_ABS32 2
+#define R_ARM_THM_CALL 10
+
 #pragma pack(push, 1)
 struct elf_header {
     uint32_t    magic;

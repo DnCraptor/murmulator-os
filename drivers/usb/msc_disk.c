@@ -37,7 +37,7 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
     switch (lun) {
         case 3: {
             const char vid[] = "Pico SD-Card";
-            memcpy(vendor_id, vid, strlen(vid));
+            memcpy(vendor_id, vid, 8);
         }
         break;
     }
@@ -109,6 +109,7 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, boo
 // Copy disk's data to buffer (up to bufsize) and return number of copied bytes.
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buffer, uint32_t bufsize) {
     // char tmp[80]; sprintf(tmp, "tud_msc_read10_cb(%d, %d, %d, %d)", lun, lba, offset, bufsize); logMsg(tmp);
+    if (ejectedDrv) return -1; // SD card is already used by M-OS
     return disk_read(0, buffer, lba, 1) == RES_OK ? bufsize : -1;
 }
 
@@ -127,6 +128,7 @@ bool tud_msc_is_writable_cb(uint8_t lun) {
 // Process data in buffer to disk's storage and return number of written bytes
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* buffer, uint32_t bufsize) {
     // char tmp[80]; sprintf(tmp, "tud_msc_write10_cb(%d, %d, %d, %d)", lun, lba, offset, bufsize); logMsg(tmp);
+    if (ejectedDrv) return -1; // SD card is already used by M-OS
     return disk_write(0, buffer, lba, 1) == 0 ? bufsize : -1;
 }
 

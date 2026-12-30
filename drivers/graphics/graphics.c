@@ -923,8 +923,8 @@ void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, c
     if (title) {
         int sl = strlen(title);
         if (width - 4 < sl) {
-            title -= width + 4; // cat title
-            sl -= width + 4;
+            title += sl - (width - 4); // cut title, the tail is more useful
+            sl = width - 4;
         }
         int title_left = left + (width - sl) / 2;
         snprintf(line, width, " %s ", title);
@@ -949,10 +949,10 @@ void draw_panel(color_schema_t* pcs, int left, int top, int width, int height, c
     if (bottom) {
         int sl = strlen(bottom);
         if (width - 4 < sl) {
-            bottom -= width + 4; // cat bottom
-            sl -= width + 4;
+            bottom += sl - (width - 4); // cut bottom
+            sl = width - 4;
         } 
-        int bottom_left = (width - sl) / 2;
+        int bottom_left = left + (width - sl) / 2;
         snprintf(line, width, " %s ", bottom);
         draw_text(line, bottom_left, top + height - 1, pcs->FOREGROUND_FIELD_COLOR, pcs->BACKGROUND_FIELD_COLOR);
     }

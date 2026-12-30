@@ -3950,21 +3950,29 @@ inline static FRESULT __always_inline(_f_read) (
 	LEAVE_FF(fs, FR_OK);
 }
 
+/* Pipe: fptr - queue, clust - 1 for "from" end, sect - 1 when other end is closed.
+   Other end can be closed at any time, so do not wait for the queue forever */
+#define PIPE_WAIT pdMS_TO_TICKS(20)
+
+/* returns false, if there is no more data and other end is closed */
+static bool pipe_getc(FIL* fp, uint8_t* c) {
+	while (fp->fptr) {
+		bool closed = fp->sect != 0; // should be tested before the queue
+		if (pdTRUE == xQueueReceive((QueueHandle_t)(uintptr_t)fp->fptr, c, closed ? 0 : PIPE_WAIT)) return true;
+		if (closed) break;
+	}
+	return false;
+}
+
 int f_getc(FIL* fp) {
 	uint8_t c;
 	int res = -1;
 	if  (fp->chained && fp->clust) { // "from" in pipe
-		if(!fp->fptr || (fp->sect && 0 == uxQueueMessagesWaiting(fp->fptr))) { // already closed or chained closed and empty queue
-			return -1;
-		}
-	//     goutf("f_getc: %p\n", fp->chained);
-		xQueueReceive(fp->fptr, &c, portMAX_DELAY);
-		res = c;
-    //     goutf("f_getc passed: %d\n", res);
+		if (pipe_getc(fp, &c)) res = c;
 	} else {
 		UINT br;
 	    vTaskSuspendAll();;
-	    if (FR_OK == _f_read(fp, &c, 1, &br)) {
+	    if (FR_OK == _f_read(fp, &c, 1, &br) && br) {
 			res = c;
 		}
       	xTaskResumeAll();;
@@ -3979,23 +3987,17 @@ FRESULT f_read (
 	UINT* br	/* Number of bytes read */
 ) {
 	FRESULT res;
-	vTaskSuspendAll();;
 	if  (fp->chained && fp->clust) { // "from" in pipe
-	    uint32_t sz = uxQueueMessagesWaiting(fp->fptr);
-		if(!fp->fptr || (fp->sect && 0 == sz)) { // already closed or chained closed and empty queue
-			return -1;
+		uint8_t* p = (uint8_t*)buff;
+		UINT n = 0;
+		if (btr && pipe_getc(fp, p)) { // wait for the first byte only
+			for (n = 1; n < btr && pdTRUE == xQueueReceive((QueueHandle_t)(uintptr_t)fp->fptr, p + n, 0); ++n);
 		}
-		sz = MIN(sz, btr);
-	    // goutf("f_read: %p\n", fp->chained);
-		for(int i = 0; i < sz; ++i) { // todo: uxQueueMessagesWaiting
-			xQueueReceive(fp->fptr, buff + i, portMAX_DELAY);
-		}
-		res = FR_OK;
-		*br = sz;
-        // goutf("f_read passed: %d\n", *br);
-	} else {
-	    res = _f_read(fp, buff, btr, br);
+		*br = n; // 0 - end of data, like for a file
+		return FR_OK;
 	}
+	vTaskSuspendAll();;
+	res = _f_read(fp, buff, btr, br);
 	xTaskResumeAll();;
 	return res;
 }
@@ -4127,17 +4129,12 @@ FRESULT f_write (
 {
 	FRESULT res;
 	if (fp->chained) {
-	    // goutf("f_write: %p (%d)\n", fp->chained, btw);
-		if (!fp->fptr) {
-			*bw = 0;
-	        // goutf("f_write: %p (%d) failed\n", fp->chained, btw);
-			return FR_DENIED;
+		const uint8_t* p = (const uint8_t*)buff;
+		*bw = 0;
+		while (*bw < btw) {
+			if (!fp->fptr || fp->sect) return FR_DENIED; // nobody reads it
+			if (pdTRUE == xQueueSend((QueueHandle_t)(uintptr_t)fp->fptr, p + *bw, PIPE_WAIT)) ++*bw;
 		}
-		for (uint32_t off = 0; off < btw; ++off) {
-			xQueueSend(fp->fptr, buff + off, portMAX_DELAY);
-		}
-	    // goutf("f_write: %p (%d) passed\n", fp->chained, btw);
-		*bw = btw;
 		res = FR_OK;
 	} else {
 		vTaskSuspendAll();;
@@ -4248,11 +4245,18 @@ FRESULT f_close (
 {
 	FRESULT res;
 	FATFS *fs;
-    if(fp->chained) {
-		// goutf("f_close[%p]\n", fp);
-        fp->chained->sect = 1; // notify chained
-		if(fp->fptr && fp->clust) vQueueDelete(fp->fptr);
+	if (fp->chained) { // pipe
+		QueueHandle_t q = (QueueHandle_t)(uintptr_t)fp->fptr;
+		vTaskSuspendAll();;
+		if (fp->chained != fp) { // other end is still opened, it will delete the queue
+			fp->chained->sect = 1; // notify other end
+			fp->chained->chained = fp->chained; // do not refer to this one, it can be deallocated
+			q = 0;
+		}
+		fp->chained = 0;
 		fp->fptr = 0;
+		xTaskResumeAll();;
+		if (q) vQueueDelete(q);
 		return FR_OK;
 	}
 
@@ -7170,14 +7174,14 @@ bool f_eof(FIL* fp) {
 }
 
 FRESULT f_open_pipe(FIL* to, FIL* from) {
-    from->chained = to;
-    to->chained = from;
 	QueueHandle_t q = xQueueCreate(512, sizeof(char));
-	to->fptr = q;
+	from->chained = to;
+	to->chained = from;
+	to->fptr = (FSIZE_t)(uintptr_t)q;
+	from->fptr = (FSIZE_t)(uintptr_t)q;
 	to->clust = 0;
-	from->clust = 1; // remove queue only on from close
-	from->fptr = q;
+	from->clust = 1;
 	to->sect = 0;
 	from->sect = 0;
-	return FR_OK;
+	return q ? FR_OK : FR_NOT_ENOUGH_CORE;
 }

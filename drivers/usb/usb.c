@@ -30,6 +30,9 @@
 #include "tusb.h"
 #include "bsp/board_api.h"
 #include "usb.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "cmd.h"
 
 //--------------------------------------------------------------------+
 // MACRO CONSTANT TYPEDEF PROTYPES
@@ -53,29 +56,64 @@ void cdc_task(void);
 
 static usb_detached_handler_t usb_detached_handler = NULL;
 
+static bool usb_stack_initialized = false;
+static volatile bool usb_task_active = false;
+
 bool set_usb_detached_handler(usb_detached_handler_t h) {
-    if (usb_detached_handler) return false;
-    usb_detached_handler = h;
+    if (h && usb_detached_handler) return false;
+    usb_detached_handler = h; // NULL - the application, that owns the handler, is going to be unloaded
+    return true;
+}
+
+static void pico_usb_drive_finish_eject(void) {
+    // The host should receive the status of the "eject" command before the device is disconnected
+    uint32_t start_ms = board_millis();
+    while (board_millis() - start_ms < 250) {
+        tud_task();
+        cdc_task();
+        vTaskDelay(1);
+    }
+    // Next tud_connect() causes a new enumeration by the host
+    tud_disconnect();
+    start_ms = board_millis();
+    while (board_millis() - start_ms < 20) {
+        tud_task();
+        vTaskDelay(1);
+    }
+    board_led_write(false);
+    blink_interval_ms = BLINK_NOT_MOUNTED;
 }
 
 static void usb_task(void *pv) {
+    (void)pv;
     while (!tud_msc_ejected()) {
         pico_usb_drive_heartbeat();
         vTaskDelay(1);
     }
-    int post_cicles = 10;
-    while (--post_cicles) {
-        pico_usb_drive_heartbeat();
-        vTaskDelay(1);
+    pico_usb_drive_finish_eject();
+    usb_task_active = false;
+    if (usb_detached_handler) {
+        // the handler belongs to the foreground application, and it may use its context
+        vTaskSetThreadLocalStoragePointer(NULL, 0, get_cmd_startup_ctx());
+        usb_detached_handler();
     }
     vTaskDelete(NULL);
-    if (usb_detached_handler) usb_detached_handler();
 }
 
 void usb_driver(bool on) {
   if (on) {
+    if (usb_task_active) {
+        if (!tud_msc_ejected()) return; // already turned on
+        while (usb_task_active) vTaskDelay(1); // let previous session to be finished
+    }
     init_pico_usb_drive();
-    xTaskCreate(usb_task, "usb_task", configMINIMAL_STACK_SIZE, NULL, configMAX_PRIORITIES - 1, NULL);    
+    usb_task_active = true;
+    // the handler of an application is called on this stack, so it is the same as for an application
+    if (pdPASS != xTaskCreate(usb_task, "usb_task", 1024/*x 4 = 4096*/, NULL, configMAX_PRIORITIES - 1, NULL)) {
+        usb_task_active = false;
+        set_tud_msc_ejected(true);
+        tud_disconnect();
+    }
   } else {
     // TODO: lookup for the better way
     set_tud_msc_ejected(true);    
@@ -85,12 +123,17 @@ void usb_driver(bool on) {
 /*------------- MAIN -------------*/
 void init_pico_usb_drive() {
     set_tud_msc_ejected(false);
+    if (usb_stack_initialized) { // tud_init() does nothing on the second call
+        tud_connect();
+        return;
+    }
     board_init();
     // init device stack on configured roothub port
     tud_init(BOARD_TUD_RHPORT);
     if (board_init_after_tusb) {
        board_init_after_tusb();
     }
+    usb_stack_initialized = true;
 }
 
 void pico_usb_drive_heartbeat() {
@@ -99,7 +142,7 @@ void pico_usb_drive_heartbeat() {
         tud_cdc_write(buf, 4);
         tud_cdc_write_flush();
         blink_interval_ms = BLINK_NOT_MOUNTED;
-        dcd_disconnect();
+        tud_disconnect();
         return;
     }
     tud_task(); // tinyusb device task
@@ -113,10 +156,7 @@ void in_flash_drive() {
     pico_usb_drive_heartbeat();
     //if_swap_drives();
   }
-  for (int i = 0; i < 10; ++i) { // sevaral hb till end of cycle, TODO: care eject
-    pico_usb_drive_heartbeat();
-    vTaskDelay(50);
-  }
+  pico_usb_drive_finish_eject();
 }
 
 //--------------------------------------------------------------------+

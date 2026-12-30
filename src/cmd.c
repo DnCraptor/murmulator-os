@@ -1,4 +1,4 @@
-#include "cmd.h"
+#include "app.h"
 #include <string.h>
 
 const char TEMP[] = "TEMP";
@@ -136,6 +136,15 @@ void remove_ctx(cmd_ctx_t* src) {
     vPortFree(src);
     // gouta("remove_ctx <<\n");
 }
+void remove_pipe(cmd_ctx_t* src) {
+    cmd_ctx_t* ctxi = src->next;
+    src->next = 0;
+    while(ctxi) {
+        cmd_ctx_t* next = ctxi->next;
+        remove_ctx(ctxi);
+        ctxi = next;
+    }
+}
 cmd_ctx_t* get_cmd_startup_ctx() {
     return &ctx;
 }
@@ -223,7 +232,7 @@ char* get_ctx_var(cmd_ctx_t* ctx, const char* key) {
 }
 
 static char* create_and_test(char* dir, char* cmd, FILINFO* pfileinfo) {
-    char* res;
+    char* res = 0;
     if (dir) {
         res = concat(dir, cmd);
         if (f_stat(res, pfileinfo) == FR_OK && !(pfileinfo->fattrib & AM_DIR)) goto r1;
@@ -259,22 +268,16 @@ bool exists(cmd_ctx_t* ctx) {
         goto r1;
     }
     const char* path = get_ctx_var(ctx, "PATH");
-    if (path) {
-        size_t sz = strlen(path);
-        char* e = path;
-        while(e++ <= path + sz) {
-            if (*e == ';' || *e == ':' || *e == ',' || *e == 0) {
-                res = concat2(path, e - path, cmd);
-                //goutf("path %s\n", res);
-                r = f_stat(res, pfileinfo) == FR_OK && !(pfileinfo->fattrib & AM_DIR);
-                if (r) goto r1;
-                vPortFree(res);
-                res = 0;
-                if(!*e) goto r1;
-                path = e;
-                sz = strlen(path);
-            }
-        }
+    while (path && *path) {
+        const char* e = path;
+        while (*e && *e != ';' && *e != ':' && *e != ',') ++e;
+        res = concat2(path, e - path, cmd);
+        //goutf("path %s\n", res);
+        r = f_stat(res, pfileinfo) == FR_OK && !(pfileinfo->fattrib & AM_DIR);
+        if (r) goto r1;
+        vPortFree(res);
+        res = 0;
+        path = *e ? e + 1 : e;
     }
 r1:
     vPortFree(pfileinfo);
@@ -353,6 +356,8 @@ void cmd_tab(cmd_ctx_t* ctx, string_t* s_cmd) {
     //goutf("\nDIR: %s\n", p != p2 ? b : curr_dir);
     if (FR_OK != f_opendir(pdir, p != p2 ? s_b->p : get_ctx_var(ctx, "CD"))) {
         delete_string(s_b);
+        vPortFree(pfileInfo);
+        vPortFree(pdir);
         return;
     }
     int total_files = 0;
@@ -384,19 +389,21 @@ void cmd_tab(cmd_ctx_t* ctx, string_t* s_cmd) {
 int history_steps(cmd_ctx_t* ctx, int cmd_history_idx, string_t* s_cmd) {
     char* tmp = get_ctx_var(ctx, TEMP);
     if(!tmp) tmp = "";
-    size_t cdl = strlen(tmp);
     char * cmd_history_file = concat(tmp, _cmd_history);
     FIL* pfh = (FIL*)pvPortMalloc(sizeof(FIL));
     int idx = 0;
     UINT br;
     f_open(pfh, cmd_history_file, FA_READ);
     char* b = (char*)pvPortMalloc(512);
-    while(f_read(pfh, b, 512, &br) == FR_OK && br) {
+    bool found = false;
+    while(!found && f_read(pfh, b, 512, &br) == FR_OK && br) {
         for(size_t i = 0; i < br; ++i) {
             char t = b[i];
             if(t == '\n') { // next line
-                if(cmd_history_idx == idx)
+                if(cmd_history_idx == idx) {
+                    found = true;
                     break;
+                }
                 string_resize(s_cmd, 0);
                 idx++;
             } else {
@@ -434,10 +441,9 @@ inline static void tokenize_cmd(list_t* lst, string_t* pcmd, cmd_ctx_t* ctx) {
         string_clip(pcmd, 0);
     }
     if (!pcmd->size) {
-        return 0;
+        return;
     }
     bool in_space = false;
-    int inTokenN = 0;
     string_t* t = new_string_v();
     for (size_t i = 0; i < pcmd->size; ++i) {
         char c = pcmd->p[i];
@@ -463,12 +469,12 @@ inline static void tokenize_cmd(list_t* lst, string_t* pcmd, cmd_ctx_t* ctx) {
         string_push_back_c(t, c);
     }
     if (t->size) list_push_back(lst, t);
+    else delete_string(t);
 }
 
 inline static void cmd_write_history(cmd_ctx_t* ctx, string_t* s_cmd) {
     char* tmp = get_ctx_var(ctx, TEMP);
     if(!tmp) tmp = "";
-    size_t cdl = strlen(tmp);
     char * cmd_history_file = concat(tmp, _cmd_history);
     FIL* pfh = (FIL*)pvPortMalloc(sizeof(FIL));
     f_open(pfh, cmd_history_file, FA_OPEN_ALWAYS | FA_WRITE | FA_OPEN_APPEND);
@@ -517,26 +523,31 @@ inline static string_t* get_std_out0(bool* p_append, string_t* pcmd) {
 }
 
 inline static bool prepare_ctx(string_t* pcmd, cmd_ctx_t* ctx) {
-    bool in_quotas = false;
     bool append = false;
     string_t* std_out_file = get_std_out0(&append, pcmd);
     if (std_out_file) {
         ctx->std_out = (FIL*)pvPortCalloc(1, sizeof(FIL));
         if (FR_OK != f_open(ctx->std_out, std_out_file->p, FA_WRITE | (append ? FA_OPEN_APPEND : FA_CREATE_ALWAYS))) {
-            printf("Unable to open file: '%s'\n", std_out_file->p);
+            goutf("Unable to open file: '%s'\n", std_out_file->p);
             delete_string(std_out_file);
             return false;
         }
         delete_string(std_out_file);
     }
 
-    list_t* lst = new_list_v(new_string_v, delete_string, NULL);
+    list_t* lst = new_list_v((alloc_fn_ptr_t)new_string_v, (dealloc_fn_ptr_t)delete_string, NULL);
     tokenize_cmd(lst, pcmd, ctx);
     if (!lst->size) {
         delete_list(lst);
         return false;
     }
 
+    if (ctx->argv) { // arguments of the current application (cmd, mc...)
+        for (size_t i = 0; i < ctx->argc; ++i) {
+            vPortFree(ctx->argv[i]);
+        }
+        vPortFree(ctx->argv);
+    }
     ctx->argc = lst->size;
     ctx->argv = (char**)pvPortCalloc(sizeof(char*), lst->size);
     node_t* n = lst->first;
@@ -587,8 +598,9 @@ bool cmd_enter_helper(cmd_ctx_t* ctx, string_t* s_cmd) {
         }
         if (!in_qutas && c == '|') {
             cmd_ctx_t* curr = ctxi;
-            cmd_ctx_t* next = new_ctx(ctxi);
             exit = prepare_ctx(t, curr);
+            if (!exit) break; // nothing to run before '|'
+            cmd_ctx_t* next = new_ctx(ctxi);
             curr->std_out = (FIL*)pvPortCalloc(1, sizeof(FIL));
             curr->std_err = curr->std_out;
             next->std_in = (FIL*)pvPortCalloc(1, sizeof(FIL));
@@ -613,13 +625,7 @@ bool cmd_enter_helper(cmd_ctx_t* ctx, string_t* s_cmd) {
     if (exit) { // prepared ctx
         return true;
     }
-    ctxi = ctx->next;
-    ctx->next = 0;
-    while(ctxi) { // remove pipe chain
-        cmd_ctx_t* next = ctxi->next;
-        remove_ctx(ctxi);
-        ctxi = next;
-    }
+    remove_pipe(ctx);
     cleanup_ctx(ctx); // base ctx to be there
 r2:
     return false;
@@ -628,7 +634,6 @@ r2:
 void op_console(cmd_ctx_t* ctx, FRFpvUpU_ptr_t fn, BYTE mode) {
     char* tmp = get_ctx_var(ctx, TEMP);
     if(!tmp) tmp = "";
-    size_t cdl = strlen(tmp);
     char * mc_con_file = concat(tmp, _mc_con);
     FIL* pfh = (FIL*)pvPortMalloc(sizeof(FIL));
     if (FR_OK != f_open(pfh, mc_con_file, mode)) {
