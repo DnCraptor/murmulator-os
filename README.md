@@ -137,6 +137,8 @@ gmode [#] - simple graphics mode test<br/>
 font [width] [height] - show/set font size for graphics modes, like `font 6 8`<br/>
 blimp [n1] [n2] - simple sound test. [n1] number of cycles, [n2] OS ticks between high and low levels (1/freq.)<br/>
 wav [file] - simple .wav files player (tested on 8 kHz 1-channel 16-bit files). Use Ctrl+C to interrupt.<br/>
+mp3wav [file.mp3] - MP3 player (MPEG 1/2/2.5 Layer 3, use [Esc] or Ctrl+C to stop it), it is based on Helix decoder.<br/>
+mp3wav [file.mp3] [file.wav] - convert the file to 16-bit PCM .wav.<br/>
 basic [file] - tiny basic interperator implementation (by Stefan Lenz, see https://github.com/slviajero/tinybasic for more info). Use Ctrl+C to stop the program, once more - to leave the interpreter. Examples: [apps/basic/examples](apps/basic/examples).<br/>
 ps - list of "processes" (FreeRTOS tasks).<br/>
 kill [n] - send SIGKILL to a "process" (FreeRTOS task), [n] - task number returned by the `ps` utility.<br/>

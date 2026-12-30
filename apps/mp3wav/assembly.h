@@ -546,8 +546,13 @@ static inline int CLZ(int x) {
     return __builtin_clz(x);
 }
 
+// Cortex-M0+ has no 32x32=64 multiplication, a call of the 64x64 one by M-OS API is slower
+static __attribute__((noinline)) Word64 SMULL(int x, int y) {
+    return (Word64)((uint64_t)(uint32_t)MULSHIFT32(x, y) << 32 | (uint32_t)x * (uint32_t)y);
+}
+
 static inline Word64 MADD64(Word64 sum, int x, int y) {
-    return sum + (int64_t)x * y;
+    return sum + SMULL(x, y);
 }
 
 static inline Word64 SHL64(Word64 x, int n) {
