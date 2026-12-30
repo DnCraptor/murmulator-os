@@ -1,78 +1,23 @@
-#include "m-os-api.h"
-#include "m-os-api-timer.h"
+#include "../memtest.h"
 
-volatile bool marked_to_exit;
+#define SIZE (16 << 10)
+
+static void w8(uint32_t a, uint32_t v) { *(volatile uint8_t*)a = v; }
+static void w16(uint32_t a, uint32_t v) { *(volatile uint16_t*)a = v; }
+static void w32(uint32_t a, uint32_t v) { *(volatile uint32_t*)a = v; }
+static uint32_t r8(uint32_t a) { return *(volatile uint8_t*)a; }
+static uint32_t r16(uint32_t a) { return *(volatile uint16_t*)a; }
+static uint32_t r32(uint32_t a) { return *(volatile uint32_t*)a; }
 
 int main(void) {
     marked_to_exit = false;
-    FIL * f = get_stdout();
-    uint32_t sz = swap_base_size();
-    uint8_t* p = swap_base();
-    fgoutf(f, "SWAP BASE size: %d bytes @ %ph\n", sz, p);
-    uint32_t a = 0;
-
-    uint32_t begin = time_us_32();
-    for (; a < sz; ++a) {
-        p[a] = a & 0xFF;
-    }
-    uint32_t elapsed = time_us_32() - begin;
-    double d = 1.0;
-    double speed = __ddu32_div(__ddu32_mul(d, a), elapsed);
-    fgoutf(f, "8-bit line write speed: %f MBps\n", speed);
-    if (marked_to_exit) return 0;
-
-    begin = time_us_32();
-    for (a = 0; a < sz; ++a) {
-        if ((a & 0xFF) != p[a]) {
-            fgoutf(f, "8-bit read failed at %ph\n", a);
-            break;
-        }
-    }
-    elapsed = time_us_32() - begin;
-    speed = __ddu32_div(__ddu32_mul(d, a), elapsed);
-    fgoutf(f, "8-bit line read speed: %f MBps\n", speed);
-    if (marked_to_exit) return 0;
-
-    begin = time_us_32();
-    for (a = 0; a < sz; a += 2) {
-        *(uint16_t*)(p + a) = a & 0xFFFF;
-    }
-    elapsed = time_us_32() - begin;
-    speed = __ddu32_div(__ddu32_mul(d, a), elapsed);
-    fgoutf(f, "16-bit line write speed: %f MBps\n", speed);
-    if (marked_to_exit) return 0;
-
-    begin = time_us_32();
-    for (a = 0; a < sz; a += 2) {
-        if ((a & 0xFFFF) != *(uint16_t*)(p + a)) {
-            fgoutf(f, "16-bit read failed at %ph\n", a);
-            break;
-        }
-    }
-    elapsed = time_us_32() - begin;
-    speed = __ddu32_div(__ddu32_mul(d, a), elapsed);
-    fgoutf(f, "16-bit line read speed: %f MBps\n", speed);
-    if (marked_to_exit) return 0;
-
-    begin = time_us_32();
-    for (a = 0; a < sz; a += 4) {
-        *(uint32_t*)(p + a) = a;
-    }
-    elapsed = time_us_32() - begin;
-    speed = __ddu32_div(__ddu32_mul(d, a), elapsed);
-    fgoutf(f, "32-bit line write speed: %f MBps\n", speed);
-    if (marked_to_exit) return 0;
-
-    begin = time_us_32();
-    for (a = 0; a < sz; a += 4) {
-        if (a != *(uint32_t*)(p + a)) {
-            fgoutf(f, "32-bit read failed at %ph\n", a);
-            break;
-        }
-    }
-    elapsed = time_us_32() - begin;
-    speed = __ddu32_div(__ddu32_mul(d, a), elapsed);
-    fgoutf(f, "32-bit line read speed: %f MBps\n", speed);
-
-    return 0;
+    void* buf = malloc(SIZE);
+    if (!buf) return NO_MEMORY;
+    uint32_t p = (uint32_t)buf;
+    printf("SRAM: %dK at %Xh\n", SIZE >> 10, p);
+    int res = test(p, SIZE, 8, w8, r8);
+    if (res == OK) res = test(p, SIZE, 16, w16, r16);
+    if (res == OK) res = test(p, SIZE, 32, w32, r32);
+    free(buf);
+    return res;
 }

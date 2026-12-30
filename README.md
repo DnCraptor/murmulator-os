@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.3.10<br/>
+Murmulator OS v.0.3.11<br/>
 <br/>
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -106,9 +106,9 @@ mkdir [dir] - create directory<br/>
 cat / type [file] - type file. Use Ctrl+C to interrupt.<br/>
 rmdir [dir] - remove directory (recurive)<br/>
 elfinfo [file] - provide .elf file info<br/>
-psram - provide some psram info. Use Ctrl+C to interrupt.<br/>
-swap - provide some swap info. Use Ctrl+C to interrupt.<br/>
-sram - reference speed of swap base SRAM. Use Ctrl+C to interrupt.<br/>
+psram - size, ID, speed and errors of PSRAM, its content is overwritten. Use Ctrl+C to interrupt.<br/>
+swap - settings, speed and errors of swap, its content is overwritten. Use Ctrl+C to interrupt.<br/>
+sram - reference speed of SRAM, to compare with `psram` and `swap`. Use Ctrl+C to interrupt.<br/>
 cpu - show current CPU freq. and dividers, `cpu [NNN]` - change freq. to NNN MHz (124 - 449, the closest supported one is set; HDMI needs 252 or more), `cpu [VCO] [N1] [N2]` - the same by PLL settings, like `cpu 1512 4 1`<br/>
 mem - show current memory state<br/>
 set - show or set environment variables<br/>
@@ -158,7 +158,7 @@ whetstone [n] - MIPS (whetstone) performance test (see: https://github.com/DnCra
 # M-OS system variables
 CD - current directory, file names are counted from it, if they are not started by `/`<br/>
 BASE - base directory with commands implementations<br/>
-SWAP - swap settings<br/>
+SWAP - swap settings: file, its size, size of the part in SRAM and size of the page. `SWAP=/tmp/pagefile.sys 1M 16K 4K` is the default, the sizes can be omitted. The page is 512, 1K, 2K, 4K, 8K, 16K or 32K, the other sizes are multiples of it, there are up to 32767 pages. `SWAP=NO` - without swap. The file cannot be changed or removed while swap is on. After an error of the SD-card swap is switched off till reboot<br/>
 COMSPEC - a path to command interpretator<br/>
 PATH - list of directories to lookup for applications (after BASE and CD)<br/>
 Directories in the config.sys are counted from the root of SD-card.<br/>
