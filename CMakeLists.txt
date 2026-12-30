@@ -17,7 +17,8 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_VERSION "0.5.1")
+set(MOS_RELEASE "0.5.2")
+set(MOS_VERSION "${MOS_RELEASE}")
 
 # Target board, the names are the same as in pico-launcher:
 #  m1p1 - Murmulator 1.x
@@ -35,12 +36,8 @@ if(I2S AND NOT MOS_BOARD STREQUAL "PCp1") # there is no DAC on PICO-PC
     set(I2S_SOUND ON)
 endif()
 
-# the prefix "murmulator-os-" is used by `mc` to detect an update of M-OS
-if(MOS_BOARD STREQUAL "m1p1")
-    SET(BUILD_NAME "${PROJECT_NAME}-${MOS_VERSION}")
-else()
-    SET(BUILD_NAME "${PROJECT_NAME}-${MOS_BOARD}-${MOS_VERSION}")
-endif()
+# <board>-murmulator-os-<outputs>-<sound>-<version>, the board and "murmulator-os-" are used by `mc` to detect an update of M-OS
+SET(BUILD_NAME "${MOS_BOARD}-${PROJECT_NAME}")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -310,6 +307,11 @@ ELSEIF (DEFAULT_VIDEO_DRIVER STREQUAL "RGB_DRV")
     SET(BUILD_NAME "${BUILD_NAME}-RGB-VGA-HDMI")
 ELSE ()
     SET(BUILD_NAME "${BUILD_NAME}-VGA-HDMI-RGB")
+ENDIF ()
+IF (I2S_SOUND)
+    SET(BUILD_NAME "${BUILD_NAME}-I2S-${MOS_RELEASE}")
+ELSE ()
+    SET(BUILD_NAME "${BUILD_NAME}-PWM-${MOS_RELEASE}")
 ENDIF ()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")

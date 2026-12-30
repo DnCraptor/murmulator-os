@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.5.1<br/>
+Murmulator OS v.0.5.2<br/>
 <br/>
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -28,13 +28,14 @@ Copy the .uf2 file for your board to the Raspberry Pi Pico started in the BOOTSE
 
 | Prefix of the file | Board | Default output | Sound |
 |---|---|---|---|
-| `murmulator-os-X.Y.Z` | Murmulator 1.x (m1p1) | VGA or HDMI | I2S or PWM |
-| `murmulator-os-m2p1-X.Y.Z` | Murmulator 2.0 with RP2040 | VGA or HDMI | I2S or PWM |
-| `murmulator-os-PCp1-X.Y.Z` | Olimex RP2040-PICO-PC | HDMI | PWM |
+| `m1p1-` | Murmulator 1.x (m1p1) | VGA or HDMI | I2S or PWM |
+| `m2p1-` | Murmulator 2.0 with RP2040 | VGA or HDMI | I2S or PWM |
+| `PCp1-` | Olimex RP2040-PICO-PC | HDMI | PWM |
 
-`-i2s` after the version - I2S DAC (TDA1387), without it - PWM.<br/>
-The first output in the end of the name is the default one: `VGA-HDMI-RGB` or `HDMI-VGA-RGB`. All of them are in the same file, another one is selected by a key on start (see "Boot-loader mode").<br/>
-M-OS v.0.5.1 or later is updated from `mc` too: [ENTER] on the `murmulator-os-*.uf2` file. To update an older version, use the BOOTSEL mode.<br/>
+Name of the file: `<board>-murmulator-os-<outputs>-<sound>-<version>.uf2`<br/>
+`I2S` - I2S DAC (TDA1387), `PWM` - without DAC.<br/>
+The first of the outputs is the default one: `VGA-HDMI-RGB` or `HDMI-VGA-RGB`. All of them are in the same file, another one is selected by a key on start (see "Boot-loader mode").<br/>
+M-OS v.0.5.2 or later is updated from `mc` too: [ENTER] on the `*-murmulator-os-*.uf2` file. To update an older version, use the BOOTSEL mode.<br/>
 <br/>
 # Boards
 Target board is selected by `-DMOS_BOARD=...` option of cmake, the names are the same as in https://github.com/DnCraptor/pico-launcher <br/>
@@ -144,7 +145,7 @@ mode [#] - set video-mode, for now it is supported:<br/>
 less - show not more than one page of other command in pipe, like `ls | less`. Use Ctrl+C for exit.<br/>
 hex [file]/[@addr] - show file or RAM as hexidecimal dump. Use Ctrl+C to interrupt.<br/>
 tail [-n #] [file] - show specified (or 10) last lines from the file. Use Ctrl+C to interrupt.<br/>
-os_update [file] - update M-OS from the murmulator-os-*.uf2 file, the firmware installed by M-OS stays in place<br/>
+os_update [file] - update M-OS from the *-murmulator-os-*.uf2 file, the firmware installed by M-OS stays in place<br/>
 usb [on/off] - start a process to mount murmulator CD-card as USB-drive (NESPAD [B] button in mc)<br/>
 mc - Murmulator Commander, use [CTRL]+[O] to show console, and [CTRL]+[Enter] for fast type current file path<br/>
 <li>

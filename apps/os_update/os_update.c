@@ -149,7 +149,7 @@ static void __attribute__((noinline)) write_and_reboot(void) {
 int main(void) {
     cmd_ctx_t* ctx = get_cmd_ctx();
     if (ctx->argc != 2) {
-        fprintf(ctx->std_err, "Usage: os_update [murmulator-os-*.uf2]\n");
+        fprintf(ctx->std_err, "Usage: os_update [m1p1-murmulator-os-*.uf2]\n");
         return 1;
     }
     if (f_open(&file, ctx->argv[1], FA_READ) != FR_OK) {

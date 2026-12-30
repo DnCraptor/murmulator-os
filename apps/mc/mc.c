@@ -962,7 +962,9 @@ static void enter_pressed() {
         draw_cmd_line();
         return;
     }
-    bool is_os = strncmp(fp->name, "murmulator-os-", 14) == 0 && has_ext(fp->name, ".uf2");
+    const char* os = fp->name;
+    if (strlen(os) > 5 && os[4] == '-') os += 5; // <board>-, like m1p1-
+    bool is_os = strncmp(os, "murmulator-os-", 14) == 0 && has_ext(fp->name, ".uf2");
     run_with(is_os ? "os_update " : has_ext(fp->name, ".wav") ? "wav " : has_ext(fp->name, ".bas") ? "basic " : "", fp->name);
 }
 

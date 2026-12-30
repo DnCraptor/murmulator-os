@@ -1,10 +1,15 @@
 # Changelog
 
+## 0.5.2 - 2026-12-30
+M-API v.27
+- Names of the files start with the board, as for the other firmwares: `m1p1-murmulator-os-VGA-HDMI-RGB-I2S-0.5.2.uf2`.
+- `mc` detects an update of M-OS with such a name, the old names are supported too.
+
 ## 0.5.1 - 2026-12-30
 M-API v.27
 - `os_update`: the whole file is read and checked before the flash is changed, then it is written by a code located in RAM. The old utility used the kernel while it was overwritten, so an update to a different version was able to stop halfway. The installed firmware stays in place after an update.
 - DPAD [B] on start selects RGB (TV), it was HDMI for both of [A] and [B].
-- Names of the files are different for different default outputs: `VGA-HDMI-RGB` and `HDMI-VGA-RGB`.
+- Names of the files are different for different default outputs.
 - Text in the graphics mode 4 (256x256) with the font 8x16: only the first and the last pixels of a line were correct.
 - SD-card with FAT12: a wrong pointer was used to count the free space.
 - All of the compiler warnings in the kernel are fixed, `-w` is removed.
