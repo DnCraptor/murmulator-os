@@ -24,7 +24,7 @@ int main() {
     marked_to_exit = false;
     while(f_read(f, buf, 299, &rb) == FR_OK && rb > 0 && !marked_to_exit) {
         buf[rb] = 0;
-        fgoutf(ctx->std_out, buf);
+        fgoutf(ctx->std_out, "%s", buf);
     }
     vPortFree(buf);
     f_close(f);
