@@ -225,7 +225,8 @@ Since v.0.3.7 M-OS is a boot owner for firmwares with embedded [pico-launcher](h
 
 # TODO
 - [ ] PCp1 builds, and VGA, RGB and sound of m2p1 builds are not tested on hardware
-- [ ] v.0.6.1: software composite TV (SOFTTV, NTSC and PAL) and detection of VGA or HDMI on start are not tested on hardware
+- [x] v.0.6.2 on Murmulator 2.0 (m2p1): stable start on 252 MHz, HDMI
+- [ ] Software composite TV (SOFTTV, NTSC and PAL) and detection of VGA or HDMI on start are not tested on hardware
 - [ ] TFT ST7789 and ILI9341: there is no driver for M-OS, only the pins are described in CMakeLists.txt
 - [ ] m2p1: PSRAM is not supported, there are no `PSRAM_PIN_*` for this board in CMakeLists.txt
 - [ ] PCp1: USB keyboards are not supported
