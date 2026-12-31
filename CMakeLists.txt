@@ -17,7 +17,7 @@ endif ()
 
 set(OS_FLASH_SIZE 128)
 
-set(MOS_RELEASE "0.6.1")
+set(MOS_RELEASE "0.6.2")
 set(MOS_VERSION "${MOS_RELEASE}")
 
 # Target board, the names are the same as in pico-launcher:
@@ -132,7 +132,7 @@ elseif(NOT DEFAULT_VIDEO_DRIVER)
 endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-        OVERCLOCKING=378
+        OVERCLOCKING=252
         PICO_FLASH_SIZE_BYTES=16777216
 
         # do not touch last 512 bytes in RAM on launch app, say, no more RAM

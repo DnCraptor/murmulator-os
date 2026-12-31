@@ -4,4 +4,4 @@ BASE=MOS
 PATH=MOS
 TEMP=tmp
 SWAP=/tmp/pagefile.sys 1M 2K 1K
-CPU=378
+CPU=252

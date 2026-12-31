@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 - 2026-12-31
+M-API v.28
+- M-OS starts on 252 MHz instead of 378, config.sys of the release does not raise it: HDMI has an integer divider on this frequency. `CPU=378` in the config.sys returns the old one.
+- 53x30 text of HDMI, RGB and SOFTTV: a line is prepared 2 times faster, its font is in RAM (a free part of SCRATCH_X) and does not wait for flash.
+- HDMI: DMA has priority on the bus.
+
 ## 0.6.1 - 2026-12-30
 M-API v.28
 - PAL for the software composite TV: `TV=PAL` in the config.sys or [5] on start, NTSC is the default.

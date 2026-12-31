@@ -752,11 +752,15 @@ bool __scratch_y("video_text") video_text_renderer(uint8_t* out, uint32_t y) {
     for (uint32_t x = 53; x--; ) {
         uint32_t glyph = font[*text++ << 3];
         const uint32_t color = *text++;
-        const uint32_t fg = 200 + (color & 0xF);
-        const uint32_t bg = 200 + (color >> 4);
-        for (uint32_t bit = 6; bit--; glyph >>= 1) {
-            *p++ = glyph & 1 ? fg : bg;
-        }
+        const uint8_t colors[2] = { 200 + (color >> 4), 200 + (color & 0xF) };
+        // no loop: there is not much time on 252 MHz
+        p[0] = colors[glyph & 1]; glyph >>= 1;
+        p[1] = colors[glyph & 1]; glyph >>= 1;
+        p[2] = colors[glyph & 1]; glyph >>= 1;
+        p[3] = colors[glyph & 1]; glyph >>= 1;
+        p[4] = colors[glyph & 1]; glyph >>= 1;
+        p[5] = colors[glyph & 1];
+        p += 6;
     }
     *p = video_bgcolor;
     const uint32_t x = cur_x;

@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.6.1<br/>
+Murmulator OS v.0.6.2<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -83,7 +83,7 @@ Directories in the config.sys are counted from the root of SD-card.<br/>
 GMODE - set initial graphics mode<br/>
 DRIVER - file of the video driver, `/MOS/vga.drv`, `/MOS/hdmi.drv`, `/MOS/rgb.drv` or `/MOS/softtv.drv` is used by default (see "Video drivers")<br/>
 TV - system of the software composite TV: `NTSC` (default) or `PAL`<br/>
-CPU - set initial CPU freq. in MHz (see `cpu`)<br/>
+CPU - set initial CPU freq. in MHz (see `cpu`), 252 is the default. `GMODE=3` (128x48) of `vga.drv` needs `CPU=378`<br/>
 TEMP - specify a folder with temporary files<br/>
 
 # Video drivers

@@ -1,5 +1,6 @@
 #include <hardware/clocks.h>
 #include <hardware/irq.h>
+#include <hardware/structs/bus_ctrl.h>
 #include "FreeRTOS.h"
 #include "task.h"
 #include "video.h"
@@ -272,6 +273,9 @@ bool hdmi_start(void) {
         &dma_hw->ch[dma_chan_pal_conv].read_addr, &PIO_VIDEO->rxf[SM_conv], 1);
     dma_start_channel_mask(1u << dma_chan_pal_conv_ctrl);
 
+    // 6 transfers for each pair of pixels should be in time, whatever the cores do
+    bus_ctrl_hw->priority = BUSCTRL_BUS_PRIORITY_DMA_R_BITS | BUSCTRL_BUS_PRIORITY_DMA_W_BITS;
+
     //стартуем прерывание и канал
     irq_set_exclusive_handler(VIDEO_DMA_IRQ, dma_handler_HDMI);
     dma_channel_acknowledge_irq0(dma_chan_ctrl);
@@ -284,6 +288,7 @@ void hdmi_stop(void) {
     if (!conv_color) return; // it was not started
     video_dma_stop((1u << dma_chan_ctrl) | (1u << dma_chan) | (1u << dma_chan_pal_conv_ctrl) | (1u << dma_chan_pal_conv),
         dma_handler_HDMI);
+    bus_ctrl_hw->priority = 0;
     pio_set_sm_mask_enabled(PIO_VIDEO, (1u << SM_video) | (1u << SM_conv), false);
     pio_remove_program(PIO_VIDEO, &pio_program_conv_addr_HDMI, offs_prg1);
     pio_remove_program(PIO_VIDEO, &program_PIO_HDMI, offs_prg0);
