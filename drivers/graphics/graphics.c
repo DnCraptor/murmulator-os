@@ -402,6 +402,10 @@ static void common_print_char(uint8_t* graphics_buffer, uint32_t width, uint32_t
         r = (bgcolor & 4) ? ((bgcolor >> 3) ? 3 : 2) : 0;
         g = (bgcolor & 2) ? ((bgcolor >> 3) ? 3 : 2) : 0;
         uint8_t cb = (((r << 4) | (g << 2) | b) & 0x3f) | 0xc0;
+        if (video_type == RGB_DRV || video_type == SOFTTV_DRV) { // the palette of TV has the text colors since 200
+            cf = 200 + (color & 0xF);
+            cb = 200 + (bgcolor & 0xF);
+        }
         if (font_width == 6) {
             for (int glyph_line = 0; glyph_line < font_height; ++glyph_line) {
                 uint8_t* p = p0 + width * glyph_line;

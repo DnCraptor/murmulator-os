@@ -6,6 +6,7 @@ M-API v.28
 - VGA or HDMI is detected on start by the connected monitor, the default output of the build is used, if the result is not certain.
 - The output is kept, when a firmware with pico-launcher asks M-OS to flash another one: it did not work for SOFTTV and for an output selected by DRIVER.
 - The message about a missing file of the video driver says, that the file is not found.
+- Text colors in 320x240x8-bit mode of TV (RGB and SOFTTV): the console was on a light gray background.
 - The old driver `drivers/tv-software`, that was not built, is removed.
 
 ## 0.6.0 - 2026-12-30
