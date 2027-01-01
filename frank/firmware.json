@@ -83,7 +83,7 @@
       "title": "Murmulator OS",
       "description": "OS with a DOS-like command line and a two-panel file manager. Flashes firmware from the SD card, runs programs, plays MP3 and WAV.",
       "launcher": false,
-      "controls": "On start: 1 - VGA, 2 - HDMI, 3 - RGB, 4 - composite NTSC, 5 - composite PAL, F8 - built-in video driver."
+      "controls": "On start: 1 - VGA, 2 - HDMI, 3 - TV (RGB), 4 - composite NTSC, 5 - composite PAL, F8 - built-in video driver."
     }
   ],
   "files": [
@@ -94,14 +94,6 @@
     {
       "match": "*-I2S-*",
       "variant": "I2S audio"
-    },
-    {
-      "match": "*-VGA-HDMI-RGB-*",
-      "video": "VGA + HDMI + RGB/CVBS TV"
-    },
-    {
-      "match": "*-HDMI-VGA-RGB-*",
-      "video": "HDMI + VGA + RGB/CVBS TV"
     }
   ]
 }

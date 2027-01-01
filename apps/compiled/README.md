@@ -1,5 +1,5 @@
 # murmulator-os
-Murmulator OS v.0.6.2<br/>
+Murmulator OS v.0.6.3<br/>
 
 # Hardware needed
 Raspberry Pi Pico (RP2040)<br/>
@@ -91,7 +91,8 @@ The firmware contains simple drivers for VGA, HDMI, TV (RGB) and software compos
 `DRIVER=/MOS/my.drv` in the config.sys selects another driver. It is ignored, when the output is selected by a key on start: a driver for this output is used.<br/>
 Press [F8] and hold on the Murmulator reset or power-on, to start with the built-in driver, for example in case there is no picture with the loaded one.<br/>
 VGA or HDMI is detected on start by the connected monitor, as M-OS for RP2350 does. If the result is not certain, for example the monitor is off, the default output of the build is used. An output selected by a key or by DRIVER has priority.<br/>
-Press [1], [2], [3], [4] or [5] and hold on the Murmulator reset or power-on, to select VGA, HDMI, RGB, SOFTTV or SOFTTV in PAL. `DRIVER=/MOS/softtv.drv` in the config.sys does it without a key.<br/>
+Press [1], [2], [3], [4] or [5] and hold on the Murmulator reset or power-on, to select VGA, HDMI, TV (RGB), SOFTTV or SOFTTV in PAL. `DRIVER=/MOS/softtv.drv` in the config.sys does it without a key.<br/>
+TV (RGB) is another output: timing of PAL with separate R, G and B lines and no color subcarrier, so it is always black and white on a composite input.<br/>
 Software composite TV (SOFTTV, based on `tv-software` of pico-launcher) is NTSC, or PAL by `TV=PAL` in the config.sys or by [5] on start. The signal is on the pins of VGA/RGB, as in the TV-SOFT builds of the other firmwares for Murmulator. Text is black and white, since color makes thin letters unreadable; 320x240 graphics of `softtv.drv` is in color.<br/>
 
 # Boot-loader mode
@@ -100,6 +101,6 @@ Press [F10] (DPAD [START]+[SELECT]) and hold on the Murmulator reset or power-on
 Press [F11] or [SPACE] (DPAD [SELECT]) and hold on the Murmulator reset or power-on, in this case uf2 application startup will be skip and you will return to the M-OS. And in case DPAD [B] button is also hold, it automounts SD-Cart as USB-drive.<br/>
 Press [F12] or [ENTER] (DPAD [START]) and hold on the Murmulator reset or power-on, in case you want to start USB-drive mode prior starting M-OS.<br/>
 Press [TAB] (DPAD [A]) and hold on the Murmulator reset or power-on, in case you want to replace default output by seconday driver.<br/>
-Press DPAD [B] and hold on the Murmulator reset or power-on, in case you want to switch default output to third output (RGB for VGA or HDMI by default). `DRIVER=/MOS/rgb.drv` in the config.sys does it without a gamepad.<br/>
+Press DPAD [B] and hold on the Murmulator reset or power-on, in case you want to switch default output to third output (TV (RGB) for VGA or HDMI by default). `DRIVER=/MOS/rgb.drv` in the config.sys does it without a gamepad.<br/>
 Press [HOME] and hold on the Murmulator reset or power-on, in case you want  start USB-drive mode prior starting M-OS.<br/>
 Press [ESC] and hold on the Murmulator reset or power-on, to boot (skip waiting for other key-cases).<br/>

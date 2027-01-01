@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3 - 2027-01-01
+M-API v.28
+- Text of the software composite TV (SOFTTV) is brighter, the white level is the maximum of the DAC: there is no color in the text. Graphics is the same.
+- Names of the files: `TV` instead of `RGB`, like `m1p1-murmulator-os-VGA-HDMI-TV-I2S-0.6.3.uf2`. `DRIVER=/MOS/rgb.drv` and `rgb.drv` are the same.
+
 ## 0.6.2 - 2026-12-31
 M-API v.28
 - M-OS starts on 252 MHz instead of 378, config.sys of the release does not raise it: HDMI has an integer divider on this frequency. `CPU=378` in the config.sys returns the old one.

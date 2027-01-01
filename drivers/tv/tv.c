@@ -280,6 +280,7 @@ static bool cvbs_init(void) {
         for (int i = 0; i < CVBS_COLORS; ++i) colors[i] = cvbs_color(i * 0x010101, 0);
         for (int i = 0; i < 16; ++i) colors[200 + i] = cvbs_color(video_text_colors[i], chroma);
     }
+    cvbs.white = 63 - cvbs.black; // there is no chroma above the white text
     for (int i = 0; i < 16; ++i) cvbs_colors[CVBS_COLORS + i] = cvbs_color(video_text_colors[i], 0);
     cvbs_burst[0] = is_pal ? cvbs_samples(CVBS_BLANK, CVBS_BURST, -CVBS_BURST) : cvbs_samples(CVBS_BLANK, -CVBS_BURST, CVBS_BURST);
     cvbs_burst[1] = cvbs_samples(CVBS_BLANK, -CVBS_BURST, -CVBS_BURST);
